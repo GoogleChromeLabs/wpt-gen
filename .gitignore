@@ -22,3 +22,9 @@ bench-runs/
 # annotations are force-added when it is deliberately published.
 benchmarks/golden/annotated/*
 !benchmarks/golden/annotated/.gitkeep
+
+# Gap benchmark behavior catalogs are answer keys too, and stay out of the
+# public repo (see benchmarks/gap/README.md). Ignored by default; a catalog is
+# force-added when it is deliberately published.
+benchmarks/gap/catalogs/*
+!benchmarks/gap/catalogs/.gitkeep
