@@ -14,9 +14,6 @@
 
 """Phase 4: Generation - Interactive test selection and agentic generation."""
 
-import posixpath
-import re
-from collections import Counter
 from pathlib import Path
 
 from jinja2 import Environment
@@ -32,15 +29,9 @@ from wptgen.models import (
 )
 from wptgen.phases.context_assembly import resolve_web_features_manifest
 from wptgen.phases.report_render import parse_audit_worksheet
+from wptgen.phases.suggestions import to_suggestion_xml
 from wptgen.ui import UIProvider
-from wptgen.utils import (
-    extract_xml_tag,
-    get_next_available_root,
-    parse_suggestions,
-)
-
-# Existing tests passed to each generator agent as examples to start from.
-MAX_RELATED_TESTS = 3
+from wptgen.utils import extract_xml_tag, get_next_available_root
 
 
 async def run_test_generation(
@@ -74,9 +65,12 @@ async def run_test_generation(
     assert context.audit_response is not None
     assert context.metadata is not None
 
-    # Check for satisfaction status
-    status = extract_xml_tag(context.audit_response, "status")
-    if status and status.strip() == "SATISFIED":
+    audit_worksheet = extract_xml_tag(context.audit_response, "audit_worksheet")
+    if not parse_audit_worksheet(audit_worksheet or ""):
+        ui.warning("No audit worksheet found in the coverage audit response.")
+        return []
+
+    if not context.test_suggestions:
         ui.success("All identified test requirements have been satisfied.")
         ui.info(
             "No new test suggestions were generated because existing coverage "
@@ -85,32 +79,23 @@ async def run_test_generation(
         return []
 
     # Display the audit worksheet in a formatted table
-    audit_worksheet = extract_xml_tag(context.audit_response, "audit_worksheet")
-    if audit_worksheet:
-        ui.report_audit_worksheet(audit_worksheet)
+    ui.report_audit_worksheet(audit_worksheet or "")
 
-    suggestions = parse_suggestions(context.audit_response)
+    ui.success(f"{len(context.test_suggestions)} new test suggestions found!\n")
 
-    if not suggestions:
-        ui.warning(
-            "No valid <test_suggestion> blocks found in the LLM response."
-        )
-        return []
-
-    ui.success(f"{len(suggestions)} new test suggestions found!\n")
-
+    spec_urls = context.metadata.specs or []
     approved_suggestions_xml = []
-    for i, suggestion in enumerate(suggestions):
-        title = extract_xml_tag(suggestion, "title") or f"Suggestion #{i + 1}"
-        description = (
-            extract_xml_tag(suggestion, "description")
-            or "No description provided."
+    for i, suggestion in enumerate(context.test_suggestions):
+        ui.report_test_suggestion(
+            i + 1,
+            suggestion["requirement_id"],
+            suggestion["description"],
+            None,
         )
-        test_type = extract_xml_tag(suggestion, "test_type")
-
-        ui.report_test_suggestion(i + 1, title, description, test_type)
         if config.yes_tests or ui.confirm("Generate this test?"):
-            approved_suggestions_xml.append(suggestion)
+            approved_suggestions_xml.append(
+                to_suggestion_xml(suggestion, context.feature_id, spec_urls)
+            )
 
     if not approved_suggestions_xml:
         ui.warning("No tests selected. Exiting.")
@@ -142,152 +127,32 @@ async def run_single_test_generation(
     title_xml = f"  <title>{title}</title>\n" if title else ""
     type_xml = f"  <test_type>{test_type}</test_type>\n" if test_type else ""
 
-    suggestion_xml = f"""<test_suggestion>
+    single_suggestion_xml = f"""<test_suggestion>
 {title_xml}  <description>{description}</description>
 {type_xml}</test_suggestion>"""
 
     return await _generate_adk_loop(
-        [suggestion_xml], context, config, ui, jinja_env
+        [_format_test_suggestion(single_suggestion_xml, feature_id, spec_urls)],
+        context,
+        config,
+        ui,
+        jinja_env,
     )
-
-
-def _audit_hints(
-    suggestion_xml: str, context: WorkflowContext, wpt_root: Path
-) -> tuple[list[str], str | None]:
-    """Picks existing tests and a directory from the audit for a suggestion.
-
-    Args:
-      suggestion_xml: The suggestion XML from the audit response.
-      context: The workflow context, with the audit and the audited tests.
-      wpt_root: The WPT checkout the audited test paths are under.
-
-    Returns:
-      Up to MAX_RELATED_TESTS repository paths of tests the audit cited as
-      covering other requirements (those in the suggestion's category first,
-      most cited first), and the directory that holds most of the audited
-      tests, or None if no tests were audited.
-    """
-    tests = []
-    for path in (
-        context.wpt_context.test_contents if context.wpt_context else []
-    ):
-        try:
-            tests.append(Path(path).relative_to(wpt_root).as_posix())
-        except ValueError:
-            tests.append(path.lstrip("/"))
-    if not tests:
-        return [], None
-    directories = Counter(posixpath.dirname(test) for test in tests)
-    target_directory = directories.most_common(1)[0][0]
-
-    # The audit copies each requirement's description into its suggestion.
-    description = " ".join(
-        (extract_xml_tag(suggestion_xml, "description") or "").split()
-    )
-    categories: dict[str, str | None] = {}
-    category = None
-    for block in re.findall(
-        r"(?s)<requirement\b[^>]*>.*?</requirement>",
-        context.requirements_xml or "",
-    ):
-        req_id = re.search(r'\bid="([^"]+)"', block)
-        if not req_id:
-            continue
-        categories[req_id.group(1)] = extract_xml_tag(block, "category")
-        req_description = extract_xml_tag(block, "description") or ""
-        if description and " ".join(req_description.split()) == description:
-            category = categories[req_id.group(1)]
-
-    def resolve(cited: str) -> str | None:
-        cited = cited.strip().strip("`").lstrip("/")
-        if cited in tests:
-            return cited
-        matches = [test for test in tests if test.endswith(f"/{cited}")]
-        return matches[0] if len(matches) == 1 else None
-
-    same_category: Counter[str] = Counter()
-    other: Counter[str] = Counter()
-    worksheet = extract_xml_tag(context.audit_response or "", "audit_worksheet")
-    for row in parse_audit_worksheet(worksheet or ""):
-        if row.status != "COVERED":
-            continue
-        row_category = categories.get(row.id, row.category)
-        counts = (
-            same_category if category and row_category == category else other
-        )
-        for cited in row.tests:
-            test = resolve(cited)
-            if test:
-                counts[test] += 1
-
-    related: list[str] = []
-    for counts in (same_category, other):
-        for test, _ in counts.most_common():
-            if test not in related and len(related) < MAX_RELATED_TESTS:
-                related.append(test)
-    return related, target_directory
 
 
 def _format_test_suggestion(
-    suggestion_xml: str,
-    feature_id: str | None,
-    spec_urls: list[str],
-    sanitize: bool = False,
-    related_tests: list[str] | None = None,
-    target_directory: str | None = None,
+    suggestion_xml: str, feature_id: str | None, spec_urls: list[str]
 ) -> str:
-    """Helper to inject required metadata into a test suggestion XML block.
-
-    Args:
-      suggestion_xml: The raw suggestion XML from the audit response.
-      feature_id: The ID of the web feature.
-      spec_urls: A list of specification URLs.
-      sanitize: Whether to strip extra tags and return a brief version.
-      related_tests: Existing tests the generator can start from.
-      target_directory: The directory most of the feature's tests are in.
-
-    Returns:
-      A modified XML string with enriched metadata.
-    """
-    hints = [
-        f"  <related_test>{test}</related_test>" for test in related_tests or []
-    ]
-    if target_directory:
-        hints.append(
-            f"  <target_directory>{target_directory}</target_directory>"
-        )
-    if sanitize:
-        description = (
-            extract_xml_tag(suggestion_xml, "description")
-            or "No description provided."
-        )
-        lines = ["<test_suggestion>"]
-        lines.append(f"  <description>{description}</description>")
-        # Keep the spec quote so generated tests stay traceable to the spec.
-        spec_quote = extract_xml_tag(suggestion_xml, "spec_quote")
-        if spec_quote:
-            lines.append(f"  <spec_quote>{spec_quote}</spec_quote>")
-        for url in spec_urls:
-            lines.append(f"  <spec_url>{url}</spec_url>")
-        if feature_id:
-            lines.append(f"  <feature_id>{feature_id}</feature_id>")
-        lines.extend(hints)
-        lines.append("</test_suggestion>")
-        return "\n".join(lines)
-    else:
-        # Just inject spec_urls and feature_id into the existing XML
-        lines = []
-        for url in spec_urls:
-            lines.append(f"  <spec_url>{url}</spec_url>")
-        if feature_id:
-            lines.append(f"  <feature_id>{feature_id}</feature_id>")
-        lines.extend(hints)
-        additions = "\n".join(lines)
-        if additions:
-            return suggestion_xml.replace(
-                "</test_suggestion>", f"{additions}\n</test_suggestion>"
-            )
+    """Adds the spec URLs and feature ID to a test suggestion XML block."""
+    lines = [f"  <spec_url>{url}</spec_url>" for url in spec_urls]
+    if feature_id:
+        lines.append(f"  <feature_id>{feature_id}</feature_id>")
+    if not lines:
         return suggestion_xml
+    additions = "\n".join(lines)
+    return suggestion_xml.replace(
+        "</test_suggestion>", f"{additions}\n</test_suggestion>"
+    )
 
 
 async def _generate_adk_loop(
@@ -300,7 +165,8 @@ async def _generate_adk_loop(
     """Internal loop that launches ADK agents sequentially for each test.
 
     Args:
-      approved_suggestions_xml: List of approved suggestion XML blocks.
+      approved_suggestions_xml: The approved suggestions, as the XML blocks
+        the generator agents receive.
       context: The current workflow context.
       config: The tool configuration.
       ui: The UI provider.
@@ -327,35 +193,14 @@ async def _generate_adk_loop(
 
     ui.report_generation_start(len(approved_suggestions_xml))
 
-    spec_urls = (
-        context.metadata.specs
-        if context.metadata and context.metadata.specs
-        else []
-    )
     output_dir = Path(config.output_dir or ".")
     used_names: set[str] = set()
 
     tasks = []
 
-    for suggestion_xml in approved_suggestions_xml:
-        related_tests, target_directory = (
-            _audit_hints(
-                suggestion_xml, context, Path(config.wpt_path).resolve()
-            )
-            if config.wpt_path
-            else ([], None)
-        )
-        modified_xml = _format_test_suggestion(
-            suggestion_xml,
-            context.feature_id,
-            spec_urls,
-            sanitize=config.brief_suggestions,
-            related_tests=related_tests,
-            target_directory=target_directory,
-        )
-
+    for approved_xml in approved_suggestions_xml:
         raw_test_type = (
-            extract_xml_tag(modified_xml, "test_type") or "JavaScript Test"
+            extract_xml_tag(approved_xml, "test_type") or "JavaScript Test"
         )
         test_type_enum = TestType.JAVASCRIPT
         for member in TestType:
@@ -370,7 +215,7 @@ async def _generate_adk_loop(
 
         tasks.append(
             generate_test_with_adk(
-                modified_xml,
+                approved_xml,
                 root_name,
                 test_type_enum,
                 context,

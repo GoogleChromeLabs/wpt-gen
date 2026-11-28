@@ -21,9 +21,8 @@ import pytest
 from pytest_mock import MockerFixture
 
 from wptgen.config import Config
-from wptgen.models import FeatureMetadata, WorkflowContext, WPTContext
+from wptgen.models import FeatureMetadata, WorkflowContext
 from wptgen.phases.generation import (
-    _audit_hints,
     _format_test_suggestion,
     _generate_adk_loop,
     run_single_test_generation,
@@ -33,15 +32,30 @@ from wptgen.web_features_manifest import ResolvedManifest, WPTCheckout
 
 pytest.importorskip("google.adk")
 
+WORKSHEET = (
+    "<audit_worksheet>\nR1: Throws -> [UNCOVERED]\n"
+    "R2: Exists -> [COVERED by a.html]\n</audit_worksheet>"
+)
+SUGGESTION = {
+    "requirement_id": "R1",
+    "category": "Error Scenarios",
+    "description": "go() throws a TypeError",
+    "spec_quote": "throw a TypeError",
+    "spec_url": "http://spec#go",
+    "anchors": ["dom-go"],
+    "related_tests": ["api/a.html"],
+    "target_directory": "api",
+}
+
 
 @pytest.mark.asyncio
 async def test_run_test_generation_satisfied(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
 ) -> None:
-    """Test test generation when audit status is SATISFIED."""
+    """No uncovered requirements means nothing to generate."""
     context = WorkflowContext(
         feature_id="feat",
-        audit_response="<status>SATISFIED</status>",
+        audit_response=WORKSHEET.replace("[UNCOVERED]", "[COVERED by b.html]"),
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
     )
     jinja_env = MagicMock()
@@ -61,10 +75,12 @@ async def test_run_test_generation_satisfied(
 async def test_run_test_generation_no_suggestions(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
 ) -> None:
-    """Test test generation when no suggestions are found in audit response."""
+    """An audit response without a worksheet is reported, not treated as
+    satisfied."""
     context = WorkflowContext(
         feature_id="feat",
-        audit_response="no suggestions here",
+        audit_response="no worksheet here",
+        test_suggestions=[SUGGESTION],
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
     )
     jinja_env = MagicMock()
@@ -75,7 +91,7 @@ async def test_run_test_generation_no_suggestions(
 
     assert not res
     mock_ui.warning.assert_called_once_with(
-        "No valid <test_suggestion> blocks found in the LLM response."
+        "No audit worksheet found in the coverage audit response."
     )
 
 
@@ -84,14 +100,11 @@ async def test_run_test_generation_none_selected(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
 ) -> None:
     """Test test generation when user rejects all suggestions."""
-    suggestion_xml = (
-        "<test_suggestion><title>T1</title>"
-        "<description>D1</description></test_suggestion>"
-    )
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
-        audit_response=suggestion_xml,
+        audit_response=WORKSHEET,
+        test_suggestions=[SUGGESTION],
     )
     jinja_env = MagicMock()
 
@@ -112,17 +125,15 @@ async def test_run_test_generation_adk(
     mock_llm: MagicMock,
     mocker: MockerFixture,
 ) -> None:
-    """Test that ADK generation branches correctly and calls
-    _generate_adk_loop.
-    """
-    suggestion_xml = (
-        "<test_suggestion><title>T1</title>"
-        "<description>D1</description></test_suggestion>"
-    )
+    """Approved suggestions reach the generator as XML built by wpt-gen,
+    not the audit's own copies."""
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "D", ["url"]),
-        audit_response=f"<audit_worksheet>W</audit_worksheet>{suggestion_xml}",
+        audit_response=WORKSHEET
+        + "<test_suggestions><test_suggestion><description>Copy"
+        "</description></test_suggestion></test_suggestions>",
+        test_suggestions=[SUGGESTION],
     )
     mock_ui.confirm.return_value = True
 
@@ -135,8 +146,12 @@ async def test_run_test_generation_adk(
         context, mock_config, mock_llm, mock_ui, jinja_env
     )
 
-    assert mock_adk.called
     assert not results
+    approved = mock_adk.call_args.args[0]
+    assert len(approved) == 1
+    assert "<requirement_id>R1</requirement_id>" in approved[0]
+    assert "<related_test>api/a.html</related_test>" in approved[0]
+    assert "Copy" not in approved[0]
 
 
 @pytest.mark.asyncio
@@ -307,6 +322,8 @@ async def test_run_single_test_generation(
     assert "A cool feature" in suggestions_xml[0]
     assert "<title>Cool Test</title>" in suggestions_xml[0]
     assert "<test_type>testharness</test_type>" in suggestions_xml[0]
+    assert "<spec_url>http://spec.com</spec_url>" in suggestions_xml[0]
+    assert "<feature_id>custom-feat</feature_id>" in suggestions_xml[0]
 
     assert context.feature_id == "custom-feat"
     assert context.metadata.specs == ["http://spec.com"]
@@ -343,85 +360,16 @@ async def test_run_single_test_generation_no_feature_id(
     assert context.metadata.name == "custom_feature"
 
 
-def test_format_test_suggestion_brief_keeps_spec_quote() -> None:
-    """Brief suggestions drop extra tags but keep the spec quote."""
-    suggestion_xml = (
-        "<test_suggestion><title>T1</title>"
-        "<description>D1</description>"
-        "<spec_quote>It must throw a TypeError.</spec_quote>"
-        "<steps><step>1. S</step></steps></test_suggestion>"
-    )
-
-    brief = _format_test_suggestion(
-        suggestion_xml, "feat", ["url"], sanitize=True
-    )
-
-    assert "<spec_quote>It must throw a TypeError.</spec_quote>" in brief
-    assert "<title>" not in brief
-    assert "<steps>" not in brief
-
-
-def test_format_test_suggestion_brief_without_spec_quote() -> None:
-    """Suggestions without a spec quote don't get an empty one."""
-    brief = _format_test_suggestion(
+def test_format_test_suggestion_adds_spec_urls_and_feature_id() -> None:
+    """Spec URLs and the feature ID go inside the suggestion block."""
+    formatted = _format_test_suggestion(
         "<test_suggestion><description>D1</description></test_suggestion>",
         "feat",
         ["url"],
-        sanitize=True,
     )
 
-    assert "<spec_quote>" not in brief
-
-
-def test_audit_hints_prefer_tests_in_the_same_category(tmp_path: Path) -> None:
-    """Related tests come from covered requirements, same category first."""
-    root = tmp_path / "wpt"
-    context = WorkflowContext(
-        requirements_xml=(
-            '<requirement id="R1"><category>Existence</category>'
-            "<description>A</description></requirement>"
-            '<requirement id="R2"><category>Error Scenarios</category>'
-            "<description>B</description></requirement>"
-            '<requirement id="R3"><category>Error Scenarios</category>'
-            "<description>C must\n  throw</description></requirement>"
-        ),
-        audit_response=(
-            "<audit_worksheet>\n[Existence]\n"
-            "R1: A -> [COVERED by idlharness.window.js]\n"
-            "[Error Scenarios]\n"
-            "R2: B -> [COVERED by foo/throws.html]\n"
-            "R3: C must throw -> [UNCOVERED]\n</audit_worksheet>"
-        ),
-        wpt_context=WPTContext(
-            test_contents={
-                str(root / "api/idlharness.window.js"): "",
-                str(root / "api/foo/throws.html"): "",
-                str(root / "api/basic.html"): "",
-            }
-        ),
-    )
-    suggestion = (
-        "<test_suggestion><description>C must throw</description>"
+    assert formatted == (
+        "<test_suggestion><description>D1</description>"
+        "  <spec_url>url</spec_url>\n  <feature_id>feat</feature_id>\n"
         "</test_suggestion>"
     )
-
-    assert _audit_hints(suggestion, context, root) == (
-        ["api/foo/throws.html", "api/idlharness.window.js"],
-        "api",
-    )
-    assert _audit_hints(suggestion, WorkflowContext(), root) == ([], None)
-
-
-def test_format_test_suggestion_adds_audit_hints() -> None:
-    """Related tests and the target directory are passed to the generator."""
-    brief = _format_test_suggestion(
-        "<test_suggestion><description>D1</description></test_suggestion>",
-        "feat",
-        ["url"],
-        sanitize=True,
-        related_tests=["api/a.html"],
-        target_directory="api",
-    )
-
-    assert "<related_test>api/a.html</related_test>" in brief
-    assert "<target_directory>api</target_directory>" in brief

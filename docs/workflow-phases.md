@@ -8,6 +8,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 *   **Inputs:** `web_feature_id` (string), `Config` object, `UIProvider`.
 *   **Outputs:** A hydrated `WorkflowContext` object containing the web-features metadata, scraped specification context, and local WPT tree paths.
 *   **Spec sections:** A spec URL with a `#fragment` is cut down to that section: the section element or heading the anchor is in, up to the next heading at the same level. If the anchor isn't found, the whole document is used, with a warning.
+*   **Spec anchors:** While converting a spec to Markdown, wpt-gen records where each definition, heading and section id falls in the text (`WorkflowContext.spec_anchors`), so a spec quote can later be traced to the anchors it falls under.
 *   **LLM Integration:** None. This phase is entirely focused on gathering local and remote factual data deterministically to feed the subsequent phases.
 
 ## Phase 2: Requirements Extraction (`requirements_extraction.py`)
@@ -32,7 +33,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 
 *   **Responsibility:** Performs a delta analysis by comparing the synthesized requirements against the local test suite. This phase identifies gaps in coverage and produces high-level test suggestions.
 *   **Inputs:** `WorkflowContext` (with requirements and local test tree), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
-*   **Outputs:** A string of XML representing the audit response (including missing test suggestions), saved to `WorkflowContext.audit_response`.
+*   **Outputs:** A string of XML representing the audit response, saved to `WorkflowContext.audit_response`. wpt-gen then builds one test suggestion per `[UNCOVERED]` worksheet row from the requirement it names, instead of using the suggestions the audit writes, and warns if the audit wrote a different number. Each suggestion keeps its `requirement_id`, `category`, `description` and `spec_quote`, the `spec_url` the quote was found in and the spec `anchors` it falls under (the nearest definition or heading id before it), and the audit's `related_tests` and `target_directory`. They are saved to `WorkflowContext.test_suggestions` and, beside the audit response, to `test_suggestions.json`, which approval, the generator and benchmarks all read.
 *   **LLM Integration:** Uses the LLM to cross-reference extracted requirements with existing test files to intelligently determine what new tests are needed. It automatically partitions requirements into chunks (e.g., `max_threshold=40`) to remain within context limits. The phase fails if any partition's request fails, or if the merged worksheet doesn't have exactly one row per requirement.
     *   **System Prompt:** `coverage_audit_system.jinja`
     *   **User Prompt:** `coverage_audit.jinja`
@@ -40,7 +41,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 ## Phase 4: Test Generation (`generation.py`)
 
 *   **Responsibility:** Translates user-selected test suggestions into functional WPT-compliant code (e.g., JavaScript tests, Reftests, or Crashtests) using specific style guide instructions.
-*   **Inputs:** `WorkflowContext` (with the audit response/test suggestions), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
+*   **Inputs:** `WorkflowContext` (with the audit response and `test_suggestions`), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
 *   **Outputs:** A list of generated test files, each represented as a tuple of `(Path, string content, suggestion_xml)`. Saves the initial versions of these files to disk.
 *   **Run records:** Every run the agent starts through `run_wpt_test` is recorded. When an agent finishes, each test it wrote gets a final local run: the agent's last run is reused if no file changed after it; otherwise wpt-gen runs the test once more. Each test's final lint, by `wpt lint` and wpt-gen's linter extension, is recorded the same way: the agent's last lint is reused if nothing changed after it. The record (browser and version, overall status, each subtest's result, the agent's attempts, lint findings, and any failures the agent reports as browser bugs) is saved under `run` in `generated_tests.json`. A test whose final run has failed assertions or a harness error, or with lint findings left, is listed under "Needs review" in the summary, as is a suggestion whose agent never reported its files. With `--fail-on-flagged`, either makes the run exit with an error. Manual tests, and every test under `--skip-run`, are recorded as not run.
 *   **Evaluation:** `scripts/evaluate_generated_tests.py STATE_DIR` runs `wpt-gen evaluate` on each generated test, three at a time (`--jobs`), with its suggestion's spec URLs. Conformance is judged against the run's `requirements.json` (`evaluate --requirements`) rather than requirements extracted again, and `--skip-lints` is passed when the run record already has the test's lint results. Each test's output goes to a `.log` file beside its report.

@@ -21,6 +21,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from wptgen.config import Config
+from wptgen.context import SpecSection
 from wptgen.models import FeatureMetadata, WorkflowError, WPTContext
 from wptgen.phases import context_assembly
 from wptgen.phases.context_assembly import (
@@ -52,11 +53,13 @@ def mock_resolve_manifest(mocker: MockerFixture) -> MagicMock:
 @pytest.fixture(autouse=True)
 def mock_slice_spec(mocker: MockerFixture) -> MagicMock:
     """Route spec fetches through fetch_and_extract_text, which tests patch."""
+
+    def fetch(url: str, warn: object = None) -> SpecSection | None:
+        text = vars(context_assembly)["fetch_and_extract_text"](url)
+        return SpecSection(text) if isinstance(text, str) else text
+
     return mocker.patch(
-        "wptgen.phases.context_assembly.fetch_and_slice_spec",
-        side_effect=lambda url, warn=None: (
-            vars(context_assembly)["fetch_and_extract_text"](url)
-        ),
+        "wptgen.phases.context_assembly.fetch_spec_section", side_effect=fetch
     )
 
 

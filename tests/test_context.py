@@ -30,8 +30,10 @@ from wptgen.context import (
     extract_feature_metadata,
     extract_wpt_paths,
     fetch_and_extract_text,
+    SpecSection,
     fetch_and_slice_spec,
     fetch_feature_yaml,
+    fetch_spec_section,
     fetch_mdn_urls,
     fetch_remote_wpt_context,
     find_feature_tests,
@@ -40,6 +42,7 @@ from wptgen.context import (
     normalize_wpt_path,
     resolve_dependency_path,
     slug_for_spec_url,
+    squash_spec_text,
     validate_ip_against_ssrf,
     validate_wpt_paths,
 )
@@ -983,10 +986,10 @@ def test_slice_html_by_heading_anchor_higher_level_boundary() -> None:
 def test_fetch_and_slice_spec_without_fragment_uses_full_extract(
     mocker: MockerFixture,
 ) -> None:
-    """A URL with no fragment delegates to fetch_and_extract_text."""
+    """A URL with no fragment delegates to fetch_page_section."""
     mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     raw_html_mock = mocker.patch("wptgen.context.fetch_raw_html")
 
@@ -1008,7 +1011,7 @@ def test_fetch_and_slice_spec_with_fragment_slices(
     </body></html>
     """
     mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
-    fallback_mock = mocker.patch("wptgen.context.fetch_and_extract_text")
+    fallback_mock = mocker.patch("wptgen.context.fetch_page_section")
 
     result = fetch_and_slice_spec("https://example.com/spec/#video")
     assert result is not None
@@ -1040,6 +1043,33 @@ def test_fetch_and_slice_spec_keeps_line_numbered_code_lines(
     assert "// Comment.\n\nconst a = 1;" in result
 
 
+def test_fetch_spec_section_records_anchor_positions(
+    mocker: MockerFixture,
+) -> None:
+    """Anchors are recorded where their text falls in the Markdown."""
+    raw_html = (
+        '<html><body><h2 id="api">The API</h2>'
+        '<p>The <dfn id="dom-x-go">go()</dfn> method starts.</p>'
+        "<ol><li><p>Throw a <a href='#e'>TypeError</a>.</p></li></ol>"
+        '<p>The <dfn id="dom-x-stop">stop()</dfn> method ends.</p>'
+        "</body></html>"
+    )
+    mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
+
+    section = fetch_spec_section("https://example.com/spec/#api")
+    assert section is not None
+    text = squash_spec_text(section.markdown)
+    assert [anchor for _, anchor in section.anchors] == [
+        "api",
+        "dom-x-go",
+        "dom-x-stop",
+    ]
+    positions = {anchor: pos for pos, anchor in section.anchors}
+    assert text.index("gomethodstarts") == positions["dom-x-go"]
+    assert text.index("throwatypeerror") > positions["dom-x-go"]
+    assert text.index("stopmethodends") == positions["dom-x-stop"]
+
+
 def test_fetch_and_slice_spec_missing_anchor_falls_back_to_full(
     mocker: MockerFixture,
 ) -> None:
@@ -1049,8 +1079,8 @@ def test_fetch_and_slice_spec_missing_anchor_falls_back_to_full(
         return_value="<html><body><p>no anchors</p></body></html>",
     )
     fallback_mock = mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     warn = mocker.MagicMock()
 
@@ -1071,8 +1101,8 @@ def test_fetch_and_slice_spec_missing_anchor_without_warn_callback(
         return_value="<html><body><p>no anchors</p></body></html>",
     )
     mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     # No `warn` kwarg passed; should still succeed.
     assert (
@@ -1085,7 +1115,7 @@ def test_fetch_and_slice_spec_raw_fetch_failure_returns_none(
     mocker: MockerFixture,
 ) -> None:
     mocker.patch("wptgen.context.fetch_raw_html", return_value=None)
-    mocker.patch("wptgen.context.fetch_and_extract_text")
+    mocker.patch("wptgen.context.fetch_page_section")
     assert fetch_and_slice_spec("https://example.com/spec/#anything") is None
 
 

@@ -199,11 +199,15 @@ class WorkflowContext:
     feature_id: str | None = None
     metadata: FeatureMetadata | None = None
     spec_contents: dict[str, str] | None = None
+    # (position, id) of each spec anchor per spec URL; see SpecSection.
+    spec_anchors: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
     explainer_contents: dict[str, str] | None = None
     wpt_context: WPTContext | None = None
     requirements_xml: str | None = None
     audit_response: str | None = None
     suggestions: list[str] = field(default_factory=list)
+    # One per uncovered requirement, built by wpt-gen after the audit.
+    test_suggestions: list[dict[str, Any]] = field(default_factory=list)
     approved_suggestions_xml: list[str] = field(default_factory=list)
     mdn_contents: list[str] | None = None
     generated_tests: list[tuple[Path, str, str]] | None = None
@@ -227,6 +231,7 @@ class WorkflowContext:
             "feature_id": self.feature_id,
             "metadata": self.metadata.to_dict() if self.metadata else None,
             "spec_contents": self.spec_contents,
+            "spec_anchors": self.spec_anchors,
             "explainer_contents": self.explainer_contents,
             "wpt_context": (
                 self.wpt_context.to_dict() if self.wpt_context else None
@@ -234,6 +239,7 @@ class WorkflowContext:
             "requirements_xml": self.requirements_xml,
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
+            "test_suggestions": self.test_suggestions,
             "approved_suggestions_xml": self.approved_suggestions_xml,
             "mdn_contents": self.mdn_contents,
             "generated_tests": (
@@ -286,11 +292,18 @@ class WorkflowContext:
             feature_id=data["feature_id"],
             metadata=metadata,
             spec_contents=spec_contents,
+            spec_anchors={
+                url: [
+                    (int(position), str(anchor)) for position, anchor in anchors
+                ]
+                for url, anchors in (data.get("spec_anchors") or {}).items()
+            },
             explainer_contents=data.get("explainer_contents"),
             wpt_context=wpt_context,
             requirements_xml=data.get("requirements_xml"),
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),
+            test_suggestions=data.get("test_suggestions") or [],
             approved_suggestions_xml=data.get("approved_suggestions_xml", []),
             mdn_contents=data.get("mdn_contents"),
             generated_tests=generated_tests,

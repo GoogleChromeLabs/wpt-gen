@@ -19,14 +19,15 @@ import asyncio
 from wptgen.config import Config
 from wptgen.context import (
     FeatureMetadata,
+    SpecSection,
     extract_feature_metadata,
     extract_wpt_paths,
     fetch_and_extract_text,
-    fetch_and_slice_spec,
     fetch_chromestatus_metadata,
     fetch_feature_yaml,
     fetch_mdn_urls,
     fetch_remote_wpt_context,
+    fetch_spec_section,
     find_feature_tests,
     gather_local_test_context,
     validate_wpt_paths,
@@ -145,19 +146,21 @@ async def run_context_assembly(
 
     ui.print("\nFetching spec content...")
     with ui.status("Fetching and extracting text..."):
-        results = await asyncio.gather(
+        spec_results = await asyncio.gather(
             *[
-                asyncio.to_thread(fetch_and_slice_spec, url, ui.warning)
+                asyncio.to_thread(fetch_spec_section, url, ui.warning)
                 for url in metadata.specs
             ],
             return_exceptions=True,
         )
         spec_contents: dict[str, str] = {}
-        for url, res in zip(metadata.specs, results, strict=True):
-            if isinstance(res, Exception):
-                ui.warning(f"Failed to fetch spec ({url}): {res}")
-            elif isinstance(res, str):
-                spec_contents[url] = res
+        spec_anchors: dict[str, list[tuple[int, str]]] = {}
+        for url, section in zip(metadata.specs, spec_results, strict=True):
+            if isinstance(section, Exception):
+                ui.warning(f"Failed to fetch spec ({url}): {section}")
+            elif isinstance(section, SpecSection):
+                spec_contents[url] = section.markdown
+                spec_anchors[url] = section.anchors
 
     if not spec_contents:
         ui.error("Failed to extract spec content.")
@@ -312,6 +315,7 @@ async def run_context_assembly(
         feature_id=feature_id,
         metadata=metadata,
         spec_contents=spec_contents,
+        spec_anchors=spec_anchors,
         explainer_contents=explainer_contents,
         mdn_contents=mdn_contents,
         wpt_context=wpt_context,

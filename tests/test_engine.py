@@ -650,7 +650,8 @@ def test_save_phase_artifacts_records_spec_quote(
             (
                 Path("a.html"),
                 "content",
-                "<test_suggestion><description>D</description>"
+                "<test_suggestion><requirement_id>R1</requirement_id>"
+                "<description>D</description>"
                 "<spec_quote>It must throw.</spec_quote></test_suggestion>",
             ),
             (
@@ -668,12 +669,62 @@ def test_save_phase_artifacts_records_spec_quote(
         (tmp_path / "state" / "generated_tests.json").read_text()
     )
     assert tests_data[0]["spec_quote"] == "It must throw."
+    assert tests_data[0]["requirement_id"] == "R1"
     assert tests_data[1]["spec_quote"] is None
 
     # The extra key doesn't break resuming from the saved artifacts.
     hydrated = engine._hydrate_context("feat")
     assert hydrated.generated_tests is not None
     assert len(hydrated.generated_tests) == 2
+
+
+@pytest.mark.asyncio
+async def test_run_async_workflow_saves_built_suggestions(
+    engine: WPTGenEngine,
+    mock_ui: MagicMock,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    """The audit's uncovered rows become the saved suggestions, and a
+    different number of suggestions from the audit itself is reported."""
+    engine.config.state_dir = str(tmp_path / "state")
+    engine.config.suggestions_only = True
+    mocker.patch(
+        "wptgen.engine.run_context_assembly",
+        return_value=WorkflowContext(feature_id="feat-id"),
+    )
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value=(
+            '<requirement id="R1"><category>C</category>'
+            "<description>D1</description></requirement>"
+            '<requirement id="R2"><category>C</category>'
+            "<description>D2</description></requirement>"
+        ),
+    )
+    mocker.patch(
+        "wptgen.engine.run_coverage_audit",
+        return_value=(
+            "<audit_worksheet>\nR1: D1 -> [UNCOVERED]\n"
+            "R2: D2 -> [UNCOVERED]\n</audit_worksheet>"
+            "<test_suggestions><test_suggestion><description>D1"
+            "</description></test_suggestion></test_suggestions>"
+        ),
+    )
+    mocker.patch("wptgen.engine.provide_coverage_report", return_value=None)
+
+    context = await engine._run_async_workflow("feat-id")
+
+    saved = json.loads(
+        (tmp_path / "state" / "test_suggestions.json").read_text()
+    )
+    assert [s["requirement_id"] for s in saved["suggestions"]] == ["R1", "R2"]
+    assert saved["suggestions"] == context.test_suggestions
+    assert "wrote 1 test suggestion(s) for 2 uncovered" in (
+        mock_ui.warning.call_args.args[0]
+    )
+    hydrated = engine._hydrate_context("feat-id")
+    assert hydrated.test_suggestions == context.test_suggestions
 
 
 @pytest.mark.asyncio
