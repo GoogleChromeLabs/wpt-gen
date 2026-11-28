@@ -1018,6 +1018,28 @@ def test_fetch_and_slice_spec_with_fragment_slices(
     fallback_mock.assert_not_called()
 
 
+@pytest.mark.parametrize("fragment", ["", "#algorithm"])
+def test_fetch_and_slice_spec_keeps_line_numbered_code_lines(
+    mocker: MockerFixture, fragment: str
+) -> None:
+    """Line-numbered code blocks keep one line of code per line."""
+    raw_html = (
+        '<html><body><h2 id="algorithm">Algorithm</h2>'
+        '<pre class="line-numbered">'
+        '<span class="line-no" data-line="1"></span>'
+        '<span class="line">// Comment.</span>'
+        '<span class="line-no" data-line="2"></span><span class="line"></span>'
+        '<span class="line-no" data-line="3"></span>'
+        '<span class="line">const a = 1;</span>'
+        "</pre></body></html>"
+    )
+    mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
+
+    result = fetch_and_slice_spec(f"https://example.com/spec/{fragment}")
+    assert result is not None
+    assert "// Comment.\n\nconst a = 1;" in result
+
+
 def test_fetch_and_slice_spec_missing_anchor_falls_back_to_full(
     mocker: MockerFixture,
 ) -> None:

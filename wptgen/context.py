@@ -435,6 +435,15 @@ def fetch_raw_html(url: str) -> str | None:
         return None
 
 
+def _separate_code_lines(soup: BeautifulSoup) -> None:
+    """Ends each line of a line-numbered code block with a newline.
+
+    Bikeshed wraps each line in a <span> and leaves the line breaks to CSS.
+    """
+    for line in soup.select("pre span.line-no + span.line"):
+        line.append("\n")
+
+
 def fetch_and_extract_text(url: str) -> str | None:
     """
     Fetches the HTML content from a URL and extracts the core textual content,
@@ -452,6 +461,7 @@ def fetch_and_extract_text(url: str) -> str | None:
         ["nav", "script", "style", "footer", "head", "link", "meta", "noscript"]
     ):
         element.extract()
+    _separate_code_lines(soup)
 
     # Find the main content area. Specs usually use <main>, <div class="main">,
     # or just body.
@@ -549,6 +559,7 @@ def _section_to_markdown(section_html: str) -> str:
         ["nav", "script", "style", "footer", "head", "link", "meta", "noscript"]
     ):
         element.extract()
+    _separate_code_lines(soup)
     for a_tag in soup.find_all("a"):
         href = a_tag.get("href")
         if not isinstance(href, str) or not href.startswith("#"):
