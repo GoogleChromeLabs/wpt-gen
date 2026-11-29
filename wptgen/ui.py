@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import difflib
 import logging
-import re
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
@@ -37,6 +36,7 @@ from wptgen.utils import parse_multi_file_response
 
 if TYPE_CHECKING:
     from wptgen.models import FeatureMetadata
+    from wptgen.phases.report_render import RequirementAudit
 
 
 def _run_label(final: dict[str, Any]) -> str:
@@ -171,7 +171,7 @@ class UIProvider(Protocol):
         self, audit_response: str | None = None
     ) -> None: ...
 
-    def report_audit_worksheet(self, worksheet_text: str) -> None: ...
+    def report_audit_worksheet(self, rows: list[RequirementAudit]) -> None: ...
 
     def report_test_suggestion(
         self,
@@ -485,8 +485,8 @@ class RichUIProvider:
             self.console.print(Markdown(audit_response))
             self.console.print()
 
-    def report_audit_worksheet(self, worksheet_text: str) -> None:
-        """Displays a table showing the coverage audit worksheet."""
+    def report_audit_worksheet(self, rows: list[RequirementAudit]) -> None:
+        """Displays a table of the coverage audit's verdicts."""
         table = Table(
             title="Coverage Audit Worksheet",
             show_header=True,
@@ -496,24 +496,13 @@ class RichUIProvider:
         table.add_column("Requirement")
         table.add_column("Status", justify="center")
 
-        # Regex to parse lines like:
-        # R1: [Requirement Text] -> [COVERED by filename.html]
-        # or R1: [Requirement Text] -> [UNCOVERED]
-        pattern = re.compile(r"^(R\d+):\s*(.*)\s*->\s*\[(.*)\]", re.MULTILINE)
-
-        matches = list(pattern.finditer(worksheet_text))
-        # Sort by numerical value of the ID (e.g., R1, R2, R10)
-        matches.sort(key=lambda m: int(m.group(1)[1:]))
-
-        for match in matches:
-            req_id, req_text, status_info = match.groups()
-
-            if "UNCOVERED" in status_info.upper():
-                status_display = f"[bold red]✘ {status_info}[/bold red]"
+        for row in rows:
+            if row.status == "UNCOVERED":
+                status_display = "[bold red]✘ UNCOVERED[/bold red]"
             else:
-                status_display = f"[green]✔ {status_info}[/green]"
-
-            table.add_row(req_id, req_text.strip(), status_display)
+                cited = " by " + ", ".join(row.tests) if row.tests else ""
+                status_display = f"[green]✔ COVERED{cited}[/green]"
+            table.add_row(row.id, row.text, status_display)
 
         self.console.print(table)
         self.console.print()
@@ -855,10 +844,12 @@ class LoggingUIProvider:
         if audit_response:
             logger.info(audit_response)
 
-    def report_audit_worksheet(self, worksheet_text: str) -> None:
-        """Displays a table showing the coverage audit worksheet."""
+    def report_audit_worksheet(self, rows: list[RequirementAudit]) -> None:
+        """Logs the coverage audit's verdicts."""
         logger.info("Coverage Audit Worksheet:")
-        logger.info(worksheet_text)
+        for row in rows:
+            cited = " by " + ", ".join(row.tests) if row.tests else ""
+            logger.info(f"{row.id}: {row.text} -> {row.status}{cited}")
 
     def report_test_suggestion(
         self,

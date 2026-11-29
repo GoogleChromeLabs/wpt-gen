@@ -24,6 +24,7 @@ from wptgen.config import Config
 from wptgen.llm import LLMClient
 from wptgen.models import WorkflowContext, WorkflowError, WorkflowPhase
 from wptgen.phases.report_render import parse_audit_worksheet
+from wptgen.phases.suggestions import audit_rows
 from wptgen.phases.utils import confirm_prompts, generate_safe
 from wptgen.ui import UIProvider
 from wptgen.utils import extract_xml_tag, parse_suggestions
@@ -290,11 +291,11 @@ async def provide_coverage_report(
             "reported as uncovered."
         )
 
-    audit_worksheet = extract_xml_tag(context.audit_response, "audit_worksheet")
+    rows = audit_rows(context)
 
-    if audit_worksheet:
+    if rows:
         ui.report_coverage_audit()
-        ui.report_audit_worksheet(audit_worksheet)
+        ui.report_audit_worksheet(rows)
 
         if not context.test_suggestions:
             ui.success(

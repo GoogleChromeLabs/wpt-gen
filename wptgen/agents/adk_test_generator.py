@@ -299,7 +299,8 @@ async def generate_test_with_adk(
         usage = stream_manager.token_usage
         context.agent_usage.append(
             {
-                "suggestion": extract_xml_tag(suggestion_xml, "description"),
+                "suggestion": extract_xml_tag(suggestion_xml, "file")
+                or extract_xml_tag(suggestion_xml, "description"),
                 "files": [path.name for path, _, _ in results],
                 "seconds": round(agent_seconds, 1),
                 "model_calls": model_calls,

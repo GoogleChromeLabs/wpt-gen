@@ -15,6 +15,7 @@
 """Tests for the generation phase."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -32,11 +33,22 @@ from wptgen.web_features_manifest import ResolvedManifest, WPTCheckout
 
 pytest.importorskip("google.adk")
 
-WORKSHEET = (
-    "<audit_worksheet>\nR1: Throws -> [UNCOVERED]\n"
-    "R2: Exists -> [COVERED by a.html]\n</audit_worksheet>"
-)
-SUGGESTION = {
+REQUIREMENTS: list[dict[str, Any]] = [
+    {
+        "id": "R1",
+        "category": "C",
+        "description": "Throws",
+        "status": "uncovered",
+    },
+    {
+        "id": "R2",
+        "category": "C",
+        "description": "Exists",
+        "status": "covered",
+        "tests": ["a.html"],
+    },
+]
+SUGGESTION: dict[str, Any] = {
     "requirement_id": "R1",
     "category": "Error Scenarios",
     "description": "go() throws a TypeError",
@@ -55,7 +67,8 @@ async def test_run_test_generation_satisfied(
     """No uncovered requirements means nothing to generate."""
     context = WorkflowContext(
         feature_id="feat",
-        audit_response=WORKSHEET.replace("[UNCOVERED]", "[COVERED by b.html]"),
+        audit_response="audit",
+        requirements=[dict(r, status="covered") for r in REQUIREMENTS],
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
     )
     jinja_env = MagicMock()
@@ -75,11 +88,12 @@ async def test_run_test_generation_satisfied(
 async def test_run_test_generation_no_suggestions(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
 ) -> None:
-    """An audit response without a worksheet is reported, not treated as
+    """Requirements without audit verdicts are reported, not treated as
     satisfied."""
     context = WorkflowContext(
         feature_id="feat",
         audit_response="no worksheet here",
+        requirements=[{"id": "R1", "category": "C", "description": "D"}],
         test_suggestions=[SUGGESTION],
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
     )
@@ -91,7 +105,7 @@ async def test_run_test_generation_no_suggestions(
 
     assert not res
     mock_ui.warning.assert_called_once_with(
-        "No audit worksheet found in the coverage audit response."
+        "No audit verdicts found for the requirements."
     )
 
 
@@ -103,7 +117,8 @@ async def test_run_test_generation_none_selected(
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
-        audit_response=WORKSHEET,
+        audit_response="audit",
+        requirements=REQUIREMENTS,
         test_suggestions=[SUGGESTION],
     )
     jinja_env = MagicMock()
@@ -130,9 +145,9 @@ async def test_run_test_generation_adk(
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "D", ["url"]),
-        audit_response=WORKSHEET
-        + "<test_suggestions><test_suggestion><description>Copy"
+        audit_response="<test_suggestions><test_suggestion><description>Copy"
         "</description></test_suggestion></test_suggestions>",
+        requirements=REQUIREMENTS,
         test_suggestions=[SUGGESTION],
     )
     mock_ui.confirm.return_value = True
@@ -152,6 +167,57 @@ async def test_run_test_generation_adk(
     assert "<requirement_id>R1</requirement_id>" in approved[0]
     assert "<related_test>api/a.html</related_test>" in approved[0]
     assert "Copy" not in approved[0]
+
+
+@pytest.mark.asyncio
+async def test_run_test_generation_approves_plan_entries(
+    mock_config: Config,
+    mock_ui: MagicMock,
+    mock_llm: MagicMock,
+    mocker: MockerFixture,
+) -> None:
+    """Suggestions are planned into files, each approved and written as one
+    entry, and a plan that still fits the suggestions is reused."""
+    second = dict(SUGGESTION, requirement_id="R3", description="Also throws")
+    context = WorkflowContext(
+        feature_id="feat",
+        metadata=FeatureMetadata("Feat", "D", ["url"]),
+        audit_response="audit",
+        requirements=REQUIREMENTS,
+        test_suggestions=[SUGGESTION, second],
+    )
+    plan = {
+        "entries": [
+            {"file": "api/a.html", "covers": ["R1", "R3"], "approach": ""}
+        ],
+        "skipped": [],
+    }
+    planner = mocker.patch(
+        "wptgen.phases.generation.run_test_planning",
+        new_callable=AsyncMock,
+        return_value=plan,
+    )
+    mock_adk = mocker.patch(
+        "wptgen.phases.generation._generate_adk_loop", return_value=[]
+    )
+    mock_ui.confirm.return_value = True
+
+    await run_test_generation(
+        context, mock_config, mock_llm, mock_ui, MagicMock()
+    )
+
+    planner.assert_awaited_once()
+    mock_ui.confirm.assert_called_once()
+    approved = mock_adk.call_args.args[0]
+    assert len(approved) == 1
+    assert "<file>api/a.html</file>" in approved[0]
+    assert approved[0].count("<test_suggestion>") == 2
+
+    planner.reset_mock()
+    await run_test_generation(
+        context, mock_config, mock_llm, mock_ui, MagicMock()
+    )
+    planner.assert_not_awaited()
 
 
 @pytest.mark.asyncio

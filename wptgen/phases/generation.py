@@ -28,8 +28,12 @@ from wptgen.models import (
     WorkflowPhase,
 )
 from wptgen.phases.context_assembly import resolve_web_features_manifest
-from wptgen.phases.report_render import parse_audit_worksheet
-from wptgen.phases.suggestions import to_suggestion_xml
+from wptgen.phases.planning import (
+    plan_entry_xml,
+    plan_matches,
+    run_test_planning,
+)
+from wptgen.phases.suggestions import audit_rows
 from wptgen.ui import UIProvider
 from wptgen.utils import extract_xml_tag, get_next_available_root
 
@@ -43,8 +47,8 @@ async def run_test_generation(
 ) -> list[tuple[Path, str, str]]:
     """Executes the Generation phase.
 
-    Displays test suggestions to the user, gathers approvals, and launches
-    the ADK generation agent for each selected test.
+    Plans test files from the suggestions, asks the user to approve each
+    planned file, and launches the ADK generation agent for each one.
 
     Args:
       context: The current workflow context.
@@ -65,9 +69,9 @@ async def run_test_generation(
     assert context.audit_response is not None
     assert context.metadata is not None
 
-    audit_worksheet = extract_xml_tag(context.audit_response, "audit_worksheet")
-    if not parse_audit_worksheet(audit_worksheet or ""):
-        ui.warning("No audit worksheet found in the coverage audit response.")
+    rows = audit_rows(context)
+    if not rows:
+        ui.warning("No audit verdicts found for the requirements.")
         return []
 
     if not context.test_suggestions:
@@ -79,22 +83,40 @@ async def run_test_generation(
         return []
 
     # Display the audit worksheet in a formatted table
-    ui.report_audit_worksheet(audit_worksheet or "")
+    ui.report_audit_worksheet(rows)
 
     ui.success(f"{len(context.test_suggestions)} new test suggestions found!\n")
 
+    if config.resume_from == WorkflowPhase.PLANNING or not plan_matches(
+        context.test_plan, context.test_suggestions
+    ):
+        context.test_plan = await run_test_planning(
+            context, config, llm, ui, jinja_env
+        )
+    for skipped in context.test_plan["skipped"]:
+        req_id, reason = skipped["requirement_id"], skipped["reason"]
+        ui.info(f"No test planned for {req_id}: {reason}")
+
+    suggestions_by_id = {
+        s["requirement_id"]: s for s in context.test_suggestions
+    }
     spec_urls = context.metadata.specs or []
     approved_suggestions_xml = []
-    for i, suggestion in enumerate(context.test_suggestions):
+    for i, entry in enumerate(context.test_plan["entries"]):
+        lines = [
+            ": ".join([req_id, suggestions_by_id[req_id]["description"]])
+            for req_id in entry["covers"]
+        ]
+        if entry["approach"]:
+            lines.append(entry["approach"])
         ui.report_test_suggestion(
-            i + 1,
-            suggestion["requirement_id"],
-            suggestion["description"],
-            None,
+            i + 1, entry["file"] or "New test file", "\n".join(lines), None
         )
         if config.yes_tests or ui.confirm("Generate this test?"):
             approved_suggestions_xml.append(
-                to_suggestion_xml(suggestion, context.feature_id, spec_urls)
+                plan_entry_xml(
+                    entry, suggestions_by_id, context.feature_id, spec_urls
+                )
             )
 
     if not approved_suggestions_xml:
@@ -249,7 +271,8 @@ async def _generate_adk_loop(
         results.append(result)
         if not result:
             context.unreported_suggestions.append(
-                extract_xml_tag(suggestion_xml, "description")
+                extract_xml_tag(suggestion_xml, "file")
+                or extract_xml_tag(suggestion_xml, "description")
                 or f"Suggestion #{i + 1}"
             )
 

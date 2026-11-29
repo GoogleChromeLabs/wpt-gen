@@ -12,11 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Test suggestions, built from the coverage audit's uncovered requirements.
+"""Requirements with their audit verdicts, and the test suggestions built
+from them.
 
-wpt-gen builds them instead of using the copies the audit writes, so each one
-keeps its requirement id, and approval, the generator and benchmarks all read
-the same list from test_suggestions.json.
+The coverage audit writes its verdicts as worksheet text. wpt-gen parses that
+once, into each requirement's ``status`` and ``tests``, and builds one
+suggestion per uncovered requirement from them, instead of using the copies the
+audit writes. Everything after the audit reads these structures, saved in
+requirements.json and test_suggestions.json.
 """
 
 import bisect
@@ -30,7 +33,7 @@ from xml.sax.saxutils import escape
 
 from wptgen.context import squash_spec_text
 from wptgen.models import WorkflowContext
-from wptgen.phases.report_render import parse_audit_worksheet
+from wptgen.phases.report_render import RequirementAudit, parse_audit_worksheet
 from wptgen.utils import extract_xml_tag
 
 # Existing tests passed to each generator agent as examples to start from.
@@ -44,20 +47,6 @@ _REQUIREMENT_RE = re.compile(r"(?s)<requirement\b[^>]*>.*?</requirement>")
 _REQUIREMENT_ID_RE = re.compile(r'\bid="([^"]+)"')
 
 
-def _requirements(requirements_xml: str) -> dict[str, dict[str, str]]:
-    """Category, description and spec quote of each requirement, by id."""
-    requirements = {}
-    for block in _REQUIREMENT_RE.findall(requirements_xml):
-        req_id = _REQUIREMENT_ID_RE.search(block)
-        if not req_id:
-            continue
-        requirements[req_id.group(1)] = {
-            field: html.unescape(extract_xml_tag(block, field) or "")
-            for field in ("category", "description", "spec_quote")
-        }
-    return requirements
-
-
 def _positions(needle: str, text: str) -> list[int]:
     return [match.start() for match in re.finditer(re.escape(needle), text)]
 
@@ -65,26 +54,115 @@ def _positions(needle: str, text: str) -> list[int]:
 def _locate_quote(
     quote: str, context: WorkflowContext
 ) -> tuple[str | None, list[str]]:
-    """The spec URL a quote comes from, and the anchors it falls under."""
+    """The spec URL a quote comes from, and the anchors it falls under: those
+    inside the quote, or else the nearest one before it."""
     needle = squash_spec_text(quote)
     if not needle:
         return None, []
     for url, markdown in (context.spec_contents or {}).items():
         text = squash_spec_text(markdown)
-        hits = _positions(needle, text) or _positions(
-            needle[:_QUOTE_PREFIX_LENGTH], text
-        )
+        found = needle
+        hits = _positions(found, text)
+        if not hits:
+            found = needle[:_QUOTE_PREFIX_LENGTH]
+            hits = _positions(found, text)
         if not hits:
             continue
         spec_anchors = context.spec_anchors.get(url, [])
         positions = [position for position, _ in spec_anchors]
         anchors: list[str] = []
         for hit in hits:
-            index = bisect.bisect_right(positions, hit) - 1
-            if index >= 0 and spec_anchors[index][1] not in anchors:
-                anchors.append(spec_anchors[index][1])
+            # Anchors inside the quote, or else the nearest one before it.
+            first = bisect.bisect_left(positions, hit)
+            last = bisect.bisect_left(positions, hit + len(found))
+            indexes = list(range(first, last)) or [
+                bisect.bisect_right(positions, hit) - 1
+            ]
+            for index in indexes:
+                if index >= 0 and spec_anchors[index][1] not in anchors:
+                    anchors.append(spec_anchors[index][1])
         return url, anchors
     return None, []
+
+
+def structured_requirements(context: WorkflowContext) -> list[dict[str, Any]]:
+    """The extracted requirements, each with the spec URL and anchors its
+    quote was found under."""
+    requirements = []
+    for block in _REQUIREMENT_RE.findall(context.requirements_xml or ""):
+        req_id = _REQUIREMENT_ID_RE.search(block)
+        if not req_id:
+            continue
+        fields = {
+            field: html.unescape(extract_xml_tag(block, field) or "")
+            for field in ("category", "description", "spec_quote")
+        }
+        spec_url, anchors = _locate_quote(fields["spec_quote"], context)
+        requirements.append(
+            {
+                "id": req_id.group(1),
+                **fields,
+                "spec_url": spec_url,
+                "anchors": anchors,
+            }
+        )
+    return requirements
+
+
+def _audited_tests(
+    context: WorkflowContext, wpt_root: Path | None
+) -> list[str]:
+    """The audited tests, as paths from the WPT root."""
+    tests = []
+    for path in (
+        context.wpt_context.test_contents if context.wpt_context else []
+    ):
+        if wpt_root is not None and Path(path).is_relative_to(wpt_root):
+            tests.append(Path(path).relative_to(wpt_root).as_posix())
+        else:
+            tests.append(path.lstrip("/"))
+    return tests
+
+
+def record_audit_verdicts(
+    context: WorkflowContext, wpt_root: Path | None
+) -> None:
+    """Sets each requirement's ``status`` and cited ``tests`` from the audit
+    worksheet, the only place wpt-gen reads it."""
+    audited = _audited_tests(context, wpt_root)
+
+    def resolve(cited: str) -> str:
+        cited = cited.strip().strip("`").lstrip("/")
+        matches = [test for test in audited if test.endswith(f"/{cited}")]
+        if cited in audited or len(matches) != 1:
+            return cited
+        return matches[0]
+
+    worksheet = extract_xml_tag(context.audit_response or "", "audit_worksheet")
+    rows = {row.id: row for row in parse_audit_worksheet(worksheet or "")}
+    for requirement in context.requirements:
+        row = rows.get(requirement["id"])
+        if row is None:
+            requirement.pop("status", None)
+            requirement.pop("tests", None)
+            continue
+        requirement["status"] = row.status.lower()
+        requirement["tests"] = [resolve(test) for test in row.tests]
+
+
+def audit_rows(context: WorkflowContext) -> list[RequirementAudit]:
+    """The audit's verdicts, for display."""
+    return [
+        RequirementAudit(
+            id=requirement["id"],
+            category=requirement["category"],
+            text=requirement["description"],
+            status=requirement["status"].upper(),
+            tests=requirement.get("tests", []),
+        )
+        for requirement in context.requirements
+        if requirement.get("status")
+    ]
 
 
 def audit_hints(
@@ -94,7 +172,8 @@ def audit_hints(
 
     Args:
       category: The category of the suggestion's requirement.
-      context: The workflow context, with the audit and the audited tests.
+      context: The workflow context, with the audit verdicts and the audited
+        tests.
       wpt_root: The WPT checkout the audited test paths are under.
 
     Returns:
@@ -103,46 +182,24 @@ def audit_hints(
       most cited first), and the directory that holds most of the audited
       tests, or None if no tests were audited.
     """
-    tests = []
-    for path in (
-        context.wpt_context.test_contents if context.wpt_context else []
-    ):
-        try:
-            tests.append(Path(path).relative_to(wpt_root).as_posix())
-        except ValueError:
-            tests.append(path.lstrip("/"))
+    tests = _audited_tests(context, wpt_root)
     if not tests:
         return [], None
     directories = Counter(posixpath.dirname(test) for test in tests)
     target_directory = directories.most_common(1)[0][0]
 
-    categories = {
-        req_id: requirement["category"]
-        for req_id, requirement in _requirements(
-            context.requirements_xml or ""
-        ).items()
-    }
-
-    def resolve(cited: str) -> str | None:
-        cited = cited.strip().strip("`").lstrip("/")
-        if cited in tests:
-            return cited
-        matches = [test for test in tests if test.endswith(f"/{cited}")]
-        return matches[0] if len(matches) == 1 else None
-
     same_category: Counter[str] = Counter()
     other: Counter[str] = Counter()
-    worksheet = extract_xml_tag(context.audit_response or "", "audit_worksheet")
-    for row in parse_audit_worksheet(worksheet or ""):
-        if row.status != "COVERED":
+    for requirement in context.requirements:
+        if requirement.get("status") != "covered":
             continue
-        row_category = categories.get(row.id, row.category)
         counts = (
-            same_category if category and row_category == category else other
+            same_category
+            if category and requirement["category"] == category
+            else other
         )
-        for cited in row.tests:
-            test = resolve(cited)
-            if test:
+        for test in requirement.get("tests", []):
+            if test in tests:
                 counts[test] += 1
 
     related: list[str] = []
@@ -156,15 +213,11 @@ def audit_hints(
 def build_test_suggestions(
     context: WorkflowContext, wpt_root: Path | None
 ) -> list[dict[str, Any]]:
-    """One suggestion per uncovered requirement, in worksheet order."""
-    worksheet = extract_xml_tag(context.audit_response or "", "audit_worksheet")
-    requirements = _requirements(context.requirements_xml or "")
+    """One suggestion per uncovered requirement, in requirement order."""
     suggestions = []
-    for row in parse_audit_worksheet(worksheet or ""):
-        requirement = requirements.get(row.id)
-        if row.status != "UNCOVERED" or requirement is None:
+    for requirement in context.requirements:
+        if requirement.get("status") != "uncovered":
             continue
-        spec_url, anchors = _locate_quote(requirement["spec_quote"], context)
         related_tests, target_directory = (
             audit_hints(requirement["category"], context, wpt_root)
             if wpt_root
@@ -172,12 +225,12 @@ def build_test_suggestions(
         )
         suggestions.append(
             {
-                "requirement_id": row.id,
+                "requirement_id": requirement["id"],
                 "category": requirement["category"],
                 "description": requirement["description"],
                 "spec_quote": requirement["spec_quote"],
-                "spec_url": spec_url,
-                "anchors": anchors,
+                "spec_url": requirement["spec_url"],
+                "anchors": requirement["anchors"],
                 "related_tests": related_tests,
                 "target_directory": target_directory,
             }

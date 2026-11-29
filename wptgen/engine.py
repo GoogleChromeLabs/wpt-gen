@@ -16,6 +16,7 @@
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -40,7 +41,12 @@ from wptgen.phases.requirements_extraction import (
     run_requirements_extraction_categorized,
     run_requirements_extraction_iterative,
 )
-from wptgen.phases.suggestions import build_test_suggestions
+from wptgen.phases.suggestions import (
+    audit_rows,
+    build_test_suggestions,
+    record_audit_verdicts,
+    structured_requirements,
+)
 from wptgen.ui import UIProvider
 from wptgen.utils import extract_xml_tag, parse_suggestions
 
@@ -139,9 +145,9 @@ class WPTGenEngine:
         if req_file.exists():
             try:
                 with open(req_file, encoding="utf-8") as f:
-                    context.requirements_xml = json.load(f).get(
-                        "requirements_xml"
-                    )
+                    req_data = json.load(f)
+                context.requirements_xml = req_data.get("requirements_xml")
+                context.requirements = req_data.get("requirements") or []
             except Exception:
                 pass
 
@@ -152,6 +158,14 @@ class WPTGenEngine:
                     audit_data = json.load(f)
                 context.audit_response = audit_data.get("audit_response")
                 context.test_suggestions = audit_data.get("suggestions") or []
+            except Exception:
+                pass
+
+        plan_file = state_dir / "test_plan.json"
+        if plan_file.exists():
+            try:
+                with open(plan_file, encoding="utf-8") as f:
+                    context.test_plan = json.load(f) or {}
             except Exception:
                 pass
 
@@ -218,12 +232,16 @@ class WPTGenEngine:
             json.dump(context.web_features_manifest.to_dict(), f, indent=2)
 
     def _build_test_suggestions(self, context: WorkflowContext) -> None:
-        """Builds one suggestion per uncovered requirement from the audit."""
+        """Records the audit's verdicts on the requirements, and builds one
+        suggestion per uncovered requirement from them."""
         wpt_root = (
             Path(self.config.wpt_path).resolve()
             if self.config.wpt_path
             else None
         )
+        if not context.requirements:
+            context.requirements = structured_requirements(context)
+        record_audit_verdicts(context, wpt_root)
         context.test_suggestions = build_test_suggestions(context, wpt_root)
         written = len(parse_suggestions(context.audit_response or ""))
         if written != len(context.test_suggestions):
@@ -231,6 +249,18 @@ class WPTGenEngine:
                 f"The audit wrote {written} test suggestion(s) for "
                 f"{len(context.test_suggestions)} uncovered requirement(s); "
                 "wpt-gen suggests one test per uncovered requirement."
+            )
+
+    def _save_requirements(self, context: WorkflowContext) -> None:
+        req_file = self._state_dir() / "requirements.json"
+        with open(req_file, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "requirements_xml": context.requirements_xml,
+                    "requirements": context.requirements,
+                },
+                f,
+                indent=2,
             )
 
     def _save_phase_artifacts(
@@ -243,13 +273,11 @@ class WPTGenEngine:
             phase == WorkflowPhase.REQUIREMENTS_EXTRACTION
             and context.requirements_xml
         ):
-            req_file = state_dir / "requirements.json"
-            with open(req_file, "w", encoding="utf-8") as f:
-                json.dump(
-                    {"requirements_xml": context.requirements_xml}, f, indent=2
-                )
+            self._save_requirements(context)
 
         elif phase == WorkflowPhase.COVERAGE_AUDIT and context.audit_response:
+            # The audit adds each requirement's verdict.
+            self._save_requirements(context)
             audit_file = state_dir / "test_suggestions.json"
             with open(audit_file, "w", encoding="utf-8") as f:
                 json.dump(
@@ -268,7 +296,9 @@ class WPTGenEngine:
                     "path": str(p),
                     "content": c,
                     "suggestion": s,
-                    "requirement_id": extract_xml_tag(s, "requirement_id"),
+                    "requirement_ids": re.findall(
+                        r"<requirement_id>(.*?)</requirement_id>", s
+                    ),
                     "spec_quote": extract_xml_tag(s, "spec_quote"),
                     "feature_mapping": context.feature_mappings.get(str(p)),
                     "run": context.run_records.get(str(p)),
@@ -305,6 +335,7 @@ class WPTGenEngine:
         phases_order = [
             WorkflowPhase.REQUIREMENTS_EXTRACTION,
             WorkflowPhase.COVERAGE_AUDIT,
+            WorkflowPhase.PLANNING,
             WorkflowPhase.GENERATION,
         ]
 
@@ -374,10 +405,13 @@ class WPTGenEngine:
             if not requirements_xml:
                 raise WorkflowError("Phase 2: Requirements Extraction failed.")
             context.requirements_xml = requirements_xml
+            context.requirements = structured_requirements(context)
             self._save_resume_state(context)
             self._save_phase_artifacts(
                 context, WorkflowPhase.REQUIREMENTS_EXTRACTION
             )
+        elif context.requirements_xml and not context.requirements:
+            context.requirements = structured_requirements(context)
 
         # Phase 3: Coverage Audit
         if should_run(
@@ -392,38 +426,29 @@ class WPTGenEngine:
             self._build_test_suggestions(context)
             self._save_resume_state(context)
             self._save_phase_artifacts(context, WorkflowPhase.COVERAGE_AUDIT)
-        elif context.audit_response and not context.test_suggestions:
+        elif context.audit_response and not any(
+            "status" in requirement for requirement in context.requirements
+        ):
             self._build_test_suggestions(context)
 
         if self.config.library_mode:
             from wptgen.phases.report_render import (
                 MarkdownReportRenderer,
-                parse_audit_worksheet,
-                parse_test_suggestions,
-            )
-            from wptgen.utils import extract_xml_tag
-
-            renderer = MarkdownReportRenderer()
-            audit_worksheet = extract_xml_tag(
-                context.audit_response or "", "audit_worksheet"
-            )
-            test_suggestions_block = extract_xml_tag(
-                context.audit_response or "", "test_suggestions"
+                SuggestionData,
             )
 
-            if audit_worksheet and test_suggestions_block:
-                audit_rows = parse_audit_worksheet(audit_worksheet)
-                suggestions = parse_test_suggestions(test_suggestions_block)
-
-                markdown_report = renderer.render(audit_rows, suggestions)
-                context.markdown_report = markdown_report
-
+            rows = audit_rows(context)
+            if rows:
+                context.markdown_report = MarkdownReportRenderer().render(
+                    rows,
+                    [
+                        SuggestionData(description=suggestion["description"])
+                        for suggestion in context.test_suggestions
+                    ],
+                )
                 self.ui.success("Generated Markdown report in context.")
             else:
-                self.ui.warning(
-                    "Failed to extract audit worksheet or suggestions for "
-                    "report."
-                )
+                self.ui.warning("Failed to find audit verdicts for report.")
 
         # Skip Phase 4 if the user only wants the coverage audit report.
         if self.config.suggestions_only or self.config.brief_suggestions:
@@ -447,6 +472,11 @@ class WPTGenEngine:
             generated_tests = await run_test_generation(
                 context, self.config, self.llm, self.ui, self.jinja_env
             )
+            if context.test_plan:
+                with open(
+                    self._state_dir() / "test_plan.json", "w", encoding="utf-8"
+                ) as f:
+                    json.dump(context.test_plan, f, indent=2)
             context.generated_tests = generated_tests
             self._save_resume_state(context)
             self._save_phase_artifacts(context, WorkflowPhase.GENERATION)

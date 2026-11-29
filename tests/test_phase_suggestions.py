@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the test suggestions built from the coverage audit."""
+"""Tests for the audit verdicts and the test suggestions built from them."""
 
 from pathlib import Path
 
@@ -20,7 +20,10 @@ from wptgen.context import squash_spec_text
 from wptgen.models import WorkflowContext, WPTContext
 from wptgen.phases.suggestions import (
     audit_hints,
+    audit_rows,
     build_test_suggestions,
+    record_audit_verdicts,
+    structured_requirements,
     to_suggestion_xml,
 )
 
@@ -42,7 +45,7 @@ def _anchors(markdown: str) -> list[tuple[int, str]]:
 
 
 def _context(root: Path) -> WorkflowContext:
-    return WorkflowContext(
+    context = WorkflowContext(
         feature_id="feat",
         spec_contents={"https://spec/#api": SPEC},
         spec_anchors={"https://spec/#api": _anchors(SPEC)},
@@ -59,8 +62,8 @@ def _context(root: Path) -> WorkflowContext:
             "<spec_quote>Not in the spec at all.</spec_quote></requirement>"
         ),
         audit_response=(
-            "<audit_worksheet>\n"
-            "R1: go() exists -> [COVERED by api/idlharness.window.js]\n"
+            "<audit_worksheet>\nExistence\n"
+            "R1: go() exists -> [COVERED by idlharness.window.js]\n"
             "R2: go() throws -> [UNCOVERED]\n"
             "R3: stop() ends -> [UNCOVERED]\n"
             "R9: Not a requirement -> [UNCOVERED]\n</audit_worksheet>"
@@ -69,13 +72,56 @@ def _context(root: Path) -> WorkflowContext:
             test_contents={str(root / "api/idlharness.window.js"): ""}
         ),
     )
+    context.requirements = structured_requirements(context)
+    return context
+
+
+def test_structured_requirements_locate_their_quotes(tmp_path: Path) -> None:
+    """Each requirement keeps the spec URL and anchors its quote falls
+    under; a quote whose tail was changed is found by its start."""
+    requirements = _context(tmp_path).requirements
+
+    assert [(r["id"], r["spec_url"], r["anchors"]) for r in requirements] == [
+        ("R1", "https://spec/#api", ["dom-x-go"]),
+        ("R2", "https://spec/#api", ["dom-x-go"]),
+        ("R3", None, []),
+    ]
+    assert requirements[1]["description"] == "go() throws a <TypeError>"
+
+
+def test_record_audit_verdicts(tmp_path: Path) -> None:
+    """Verdicts and cited tests are read from the worksheet once, with
+    cited names resolved to audited test paths."""
+    context = _context(tmp_path)
+    context.requirements.append(
+        {"id": "R4", "category": "C", "description": "D", "status": "covered"}
+    )
+
+    record_audit_verdicts(context, tmp_path)
+
+    assert [
+        (r["id"], r.get("status"), r.get("tests")) for r in context.requirements
+    ] == [
+        ("R1", "covered", ["api/idlharness.window.js"]),
+        ("R2", "uncovered", []),
+        ("R3", "uncovered", []),
+        ("R4", None, None),
+    ]
+    assert [
+        (row.id, row.category, row.status) for row in audit_rows(context)
+    ] == [
+        ("R1", "Existence", "COVERED"),
+        ("R2", "Error Scenarios", "UNCOVERED"),
+        ("R3", "Error Scenarios", "UNCOVERED"),
+    ]
 
 
 def test_build_test_suggestions(tmp_path: Path) -> None:
     """One suggestion per uncovered requirement, with its spec anchors."""
-    suggestions = build_test_suggestions(_context(tmp_path), tmp_path)
+    context = _context(tmp_path)
+    record_audit_verdicts(context, tmp_path)
 
-    assert suggestions == [
+    assert build_test_suggestions(context, tmp_path) == [
         {
             "requirement_id": "R2",
             "category": "Error Scenarios",
@@ -103,7 +149,9 @@ def test_build_test_suggestions(tmp_path: Path) -> None:
 
 
 def test_build_test_suggestions_without_a_checkout(tmp_path: Path) -> None:
-    suggestions = build_test_suggestions(_context(tmp_path), None)
+    context = _context(tmp_path)
+    record_audit_verdicts(context, None)
+    suggestions = build_test_suggestions(context, None)
 
     assert [s["related_tests"] for s in suggestions] == [[], []]
     assert [s["target_directory"] for s in suggestions] == [None, None]
@@ -113,17 +161,20 @@ def test_audit_hints_prefer_tests_in_the_same_category(tmp_path: Path) -> None:
     """Related tests come from covered requirements, same category first."""
     root = tmp_path / "wpt"
     context = WorkflowContext(
-        requirements_xml=(
-            '<requirement id="R1"><category>Existence</category>'
-            "<description>A</description></requirement>"
-            '<requirement id="R2"><category>Error Scenarios</category>'
-            "<description>B</description></requirement>"
-        ),
-        audit_response=(
-            "<audit_worksheet>\n"
-            "R1: A -> [COVERED by idlharness.window.js]\n"
-            "R2: B -> [COVERED by foo/throws.html]\n</audit_worksheet>"
-        ),
+        requirements=[
+            {
+                "id": "R1",
+                "category": "Existence",
+                "status": "covered",
+                "tests": ["api/idlharness.window.js"],
+            },
+            {
+                "id": "R2",
+                "category": "Error Scenarios",
+                "status": "covered",
+                "tests": ["api/foo/throws.html", "elsewhere.html"],
+            },
+        ],
         wpt_context=WPTContext(
             test_contents={
                 str(root / "api/idlharness.window.js"): "",

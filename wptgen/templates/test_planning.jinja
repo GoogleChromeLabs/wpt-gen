@@ -1,0 +1,11 @@
+Plan the tests for the web feature `{{ feature_id }}`{% if feature_name %} ({{ feature_name }}){% endif %}.
+{%- if directory_listing %}
+
+<directory_listing path="{{ target_directory }}">
+{{ directory_listing }}
+</directory_listing>
+{%- endif %}
+{%- for suggestion_xml in suggestions %}
+
+{{ suggestion_xml }}
+{%- endfor %}

@@ -669,7 +669,7 @@ def test_save_phase_artifacts_records_spec_quote(
         (tmp_path / "state" / "generated_tests.json").read_text()
     )
     assert tests_data[0]["spec_quote"] == "It must throw."
-    assert tests_data[0]["requirement_id"] == "R1"
+    assert tests_data[0]["requirement_ids"] == ["R1"]
     assert tests_data[1]["spec_quote"] is None
 
     # The extra key doesn't break resuming from the saved artifacts.
@@ -685,8 +685,9 @@ async def test_run_async_workflow_saves_built_suggestions(
     mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
-    """The audit's uncovered rows become the saved suggestions, and a
-    different number of suggestions from the audit itself is reported."""
+    """The audit's verdicts are saved on the requirements, its uncovered rows
+    become the saved suggestions, and a different number of suggestions from
+    the audit itself is reported."""
     engine.config.state_dir = str(tmp_path / "state")
     engine.config.suggestions_only = True
     mocker.patch(
@@ -719,12 +720,20 @@ async def test_run_async_workflow_saves_built_suggestions(
         (tmp_path / "state" / "test_suggestions.json").read_text()
     )
     assert [s["requirement_id"] for s in saved["suggestions"]] == ["R1", "R2"]
+    requirements = json.loads(
+        (tmp_path / "state" / "requirements.json").read_text()
+    )["requirements"]
+    assert [(r["id"], r["status"]) for r in requirements] == [
+        ("R1", "uncovered"),
+        ("R2", "uncovered"),
+    ]
     assert saved["suggestions"] == context.test_suggestions
     assert "wrote 1 test suggestion(s) for 2 uncovered" in (
         mock_ui.warning.call_args.args[0]
     )
     hydrated = engine._hydrate_context("feat-id")
     assert hydrated.test_suggestions == context.test_suggestions
+    assert hydrated.requirements == context.requirements
 
 
 @pytest.mark.asyncio

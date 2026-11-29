@@ -12,11 +12,16 @@ This skill enables an ADK agent to generate Web Platform Tests (WPT) from minima
 
 When asked to generate a WPT from an XML test suggestion, follow these steps:
 
-### 1. Parse the test suggestion
-Extract the following elements from the `<test_suggestion>` XML snippet provided by the user:
+### 1. Parse the test plan entry
+The request is usually a `<test_plan_entry>`: one test file to write, covering one or more `<test_suggestion>` blocks. Test every suggestion it contains.
+- `<file>` (optional): The file the plan suggests writing or extending, as a path from the repository root. Use it unless your research in steps 2–4 shows a better place, and say why in your final message.
+- `<approach>` (optional): What the planner expects the test to assert and how to observe it. Check it against the spec and existing tests before relying on it.
+
+Extract the following elements from each `<test_suggestion>`, and from the plan entry around it:
 {% if has_feature_id %}
 - `<feature_id>`: Used to find where the test should live.
 {% endif %}
+- `<requirement_id>` (optional): The id of the requirement the suggestion comes from.
 - `<description>`: The underlying requirement or specification behavior to test.
 - `<spec_quote>` (optional): The exact specification text the requirement comes from. Use it to check that your assertions match what the spec actually says.
 - `<spec_url>` (can be multiple): A link to the specification. You MUST include these exact URLs in the generated test (using `<link rel="help" href="...">` for HTML tests, or as a single-line comment for `.js` tests).

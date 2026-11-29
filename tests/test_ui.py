@@ -21,6 +21,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from wptgen.models import FeatureMetadata
+from wptgen.phases.report_render import RequirementAudit
 from wptgen.ui import RichUIProvider
 
 
@@ -210,7 +211,7 @@ def test_report_audit_worksheet(
     ui: RichUIProvider, mock_console: MagicMock
 ) -> None:
     """Test report_audit_worksheet semantic method."""
-    ui.report_audit_worksheet("R1: Req -> [UNCOVERED]")
+    ui.report_audit_worksheet([RequirementAudit("R1", "C", "Req", "UNCOVERED")])
     # Table + Print newline
     assert mock_console.print.call_count == 2
 
@@ -398,7 +399,9 @@ def test_report_token_usage_auto_confirm(
 def test_report_audit_worksheet_covered(
     ui: RichUIProvider, mock_console: MagicMock
 ) -> None:
-    ui.report_audit_worksheet("R1: Req -> [COVERED by file.html]")
+    ui.report_audit_worksheet(
+        [RequirementAudit("R1", "C", "Req", "COVERED", ["file.html"])]
+    )
     assert mock_console.print.call_count == 2
 
 

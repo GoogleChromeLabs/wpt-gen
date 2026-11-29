@@ -41,7 +41,7 @@ After generation, `wpt-gen` maps each new test to the features the generator dec
 | Option | Description |
 | :--- | :--- |
 | `--resume` | Resume the workflow from the last successful phase for this feature ID. |
-| `--resume-from` | Resume the workflow explicitly from a specific phase (`context_assembly`, `requirements_extraction`, `coverage_audit`, `generation`). |
+| `--resume-from` | Resume the workflow explicitly from a specific phase (`context_assembly`, `requirements_extraction`, `coverage_audit`, `planning`, `generation`). |
 | `--state-dir` | Directory containing the necessary artifacts to hydrate the requested phase (alias: `--tests-dir`). |
 | `--suggestions-only` | Stop after generating test suggestions. Skip the actual test file generation. |
 | `--brief-suggestions` | Only generate test titles and descriptions for suggestions, omitting detailed test suggestions. |

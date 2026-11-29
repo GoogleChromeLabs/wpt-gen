@@ -443,6 +443,7 @@ def load_config(
             ModelCategory.REASONING.value
         ),
         WorkflowPhase.COVERAGE_AUDIT.value: ModelCategory.REASONING.value,
+        WorkflowPhase.PLANNING.value: ModelCategory.REASONING.value,
         WorkflowPhase.GENERATION.value: ModelCategory.LIGHTWEIGHT.value,
         WorkflowPhase.EVALUATION.value: ModelCategory.REASONING.value,
         WorkflowPhase.CONFORMANCE_EVALUATION.value: (

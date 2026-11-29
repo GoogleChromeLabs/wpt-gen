@@ -12,9 +12,10 @@ To support this, WPT-Gen automatically checkpoints its state after every major p
 
 As WPT-Gen completes each major phase, it automatically serializes the structured output to your system's cache directory (or a custom directory if provided). The key artifacts saved include:
 
-1. **`requirements.json`**: Saved after Phase 2 (Requirements Extraction). Contains the extracted technical requirements from the specification.
+1. **`requirements.json`**: Saved after Phase 2 (Requirements Extraction). Contains the extracted technical requirements from the specification. Phase 3 saves it again with each requirement's audit verdict; resuming reads the requirements, not the verdicts.
 2. **`test_suggestions.json`**: Saved after Phase 3 (Coverage Audit). Contains the audit response and the test suggestions wpt-gen built from it, one per uncovered requirement.
-3. **`generated_tests.json`**: Saved after Phase 4 (Test Generation). Contains the raw generated test code and file paths, and each test's final local run.
+3. **`test_plan.json`**: Saved at the end of Phase 4. Groups the test suggestions into the test files to write. Resuming reuses it while it still fits the suggestions.
+4. **`generated_tests.json`**: Saved after Phase 4 (Test Generation). Contains the raw generated test code and file paths, the requirement ids each test covers, and each test's final local run.
 
 These artifacts act as the "memory" of the workflow, allowing `wpt-gen` to seamlessly pick up where it left off.
 
