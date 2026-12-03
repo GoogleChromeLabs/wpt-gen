@@ -41,8 +41,14 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from benchmark.gap_manifest import GapEntry, load_gap_manifest  # noqa: E402
+from benchmark.gap_manifest import (  # noqa: E402
+    GapEntry,
+    GapManifestError,
+    load_gap_manifest,
+    select_gap_entries,
+)
 from benchmark.gap_payload import GapPayload  # noqa: E402
+from benchmark.gap_preflight import run_gap_preflight  # noqa: E402
 from benchmark.gap_score_report import (  # noqa: E402
     build_report_markdown,
     write_score,
@@ -182,7 +188,7 @@ def run_gap_audit(
         assert_no_generation(rep_dir)
 
         cmd = gap_cli_args(
-            entry.feature, rep_dir, wpt_dir, config=config, provider=provider
+            entry.id, rep_dir, wpt_dir, config=config, provider=provider
         )
         completed: subprocess.CompletedProcess[str] | None = None
         for attempt in range(MAX_RETRIES):
@@ -220,7 +226,7 @@ def run_gap_audit(
             json.dumps(
                 {
                     "entry": entry.id,
-                    "feature": entry.feature,
+                    "feature": entry.id,
                     "canary": canary,
                     "wpt_pin": pin,
                     "provider": provider or "",
@@ -480,13 +486,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.jobs < 1:
         raise GapHarnessError("--jobs must be at least 1")
 
-    pin, canary, entries = load_gap_manifest(args.manifest)
-    selected = entries
+    manifest = load_gap_manifest(args.manifest)
+    pin = manifest.wpt_upstream_commit
+    canary = manifest.canary
+    selected = select_gap_entries(manifest, "dev")
     repeats = args.repeats
     if args.score_only:
         selected, repeats = discover_gap_runs(args.out, selected)
         if not selected or repeats == 0:
             raise GapHarnessError("--score-only found no run directories")
+    else:
+        run_gap_preflight(manifest, selected, args.wpt_dir)
 
     tasks = [
         (entry, rep, args.out / "runs" / entry.id / f"rep-{rep}")
@@ -516,7 +526,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     repeats_by_entry: dict[str, dict[str, GapPayload]] = {}
     frozen_ids_by_entry: dict[str, set[str]] = {}
-    kind_by_entry = {entry.id: entry.kind for entry in selected}
+    kind_by_entry = {entry.id: "unknown" for entry in selected}
     mechanical_failures = 0
     for entry, rep, rep_dir in tasks:
         try:
@@ -526,7 +536,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 quotes,
                 snapshot,
                 partition_texts,
-            ) = load_repeat_inputs(rep_dir, entry.feature)
+            ) = load_repeat_inputs(rep_dir, entry.id)
         except (GapHarnessError, OSError, json.JSONDecodeError) as exc:
             mechanical_failures += 1
             sys.stderr.write(f"[warn] {entry.id} rep-{rep}: {exc}\n")
@@ -568,7 +578,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "entries": [
             {
                 "id": entry.id,
-                "kind": entry.kind,
                 "flip_rate": flip_report["by_entry"].get(entry.id),
             }
             for entry in selected
@@ -588,6 +597,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except GapHarnessError as exc:
+    except (GapHarnessError, GapManifestError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         raise SystemExit(1) from exc
