@@ -49,6 +49,8 @@ wpt-gen generate popover \
 
 WPT-Gen will load the requirements, skip Phase 1 and 2, and immediately begin Phase 3 (Coverage Audit).
 
+If the state directory has no Phase 1 output, as after a `--suggestions-only` run (which deletes its resume file), WPT-Gen gathers the context again before resuming. That step makes no LLM calls, and the requirements, suggestions and test plan in the directory are kept. Pass the same `--spec-urls` as the original run, so the context matches.
+
 ### Example 2: Implicit Resumption
 If a workflow fails unexpectedly (e.g., due to a network error or API timeout), you can simply use the `--resume` flag without specifying a phase. WPT-Gen will look at its default cache, figure out which phases completed successfully, and automatically resume from the next logical step.
 

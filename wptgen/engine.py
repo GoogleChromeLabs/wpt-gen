@@ -63,6 +63,19 @@ __all__ = [
 ]
 
 
+# What the phases after context assembly save, kept when a resumed run has
+# to gather its context again.
+_LATER_PHASE_FIELDS = (
+    "requirements_xml",
+    "requirements",
+    "audit_response",
+    "test_suggestions",
+    "test_plan",
+    "generated_tests",
+    "feature_mappings",
+)
+
+
 class WPTGenEngine:
     """Core engine for managing the end-to-end workflow."""
 
@@ -354,13 +367,19 @@ class WPTGenEngine:
                 return target_idx >= resume_idx
             return not has_data
 
-        # Phase 1: Context Assembly
-        if should_run(None, bool(context.wpt_context)):
-            context = await run_context_assembly(
+        # Phase 1: Context Assembly. A resumed run whose saved state has no
+        # Phase 1 output (a --suggestions-only run deletes it) gathers it
+        # again, keeping what the later phases saved. It makes no LLM calls.
+        if should_run(None, bool(context.wpt_context)) or not context.metadata:
+            assembled = await run_context_assembly(
                 feature_id, self.config, self.ui
             )
-            if not context:
+            if not assembled:
                 raise WorkflowError("Phase 1: Context Assembly failed.")
+            if self.config.resume_from or self.config.resume:
+                for name in _LATER_PHASE_FIELDS:
+                    setattr(assembled, name, getattr(context, name))
+            context = assembled
 
             self._save_resume_state(context)
             self._save_wpt_checkout(context)
