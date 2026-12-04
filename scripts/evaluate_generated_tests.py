@@ -19,13 +19,14 @@ reports are written to `<state dir>/evaluations/`, under each test's
 directory. References and helper files are skipped. A test whose run record
 already has its lint results is evaluated with `--skip-lints`; see the run
 record for those findings. Conformance is judged against the run's own
-`requirements.json` instead of extracting requirements again.
+`requirements.json` instead of extracting requirements again. With
+`--docs-only`, no spec URLs are passed, so only the documentation pass runs.
 
 Tests are evaluated in parallel (the evaluator never runs a browser), each
 with its output in a `.log` file beside its report.
 
 Usage:
-    python scripts/evaluate_generated_tests.py STATE_DIR [--jobs N] [-- EVALUATE_ARGS...]
+    python scripts/evaluate_generated_tests.py STATE_DIR [--jobs N] [--docs-only] [-- EVALUATE_ARGS...]
 
 Arguments after `--` are passed to every `wpt-gen evaluate` call, for example
 `-- --provider gemini --wpt-dir ~/wpt`.
@@ -50,6 +51,11 @@ def main() -> int:
     parser.add_argument("state_dir", type=Path)
     parser.add_argument(
         "--jobs", type=int, default=3, help="Evaluations to run at once."
+    )
+    parser.add_argument(
+        "--docs-only",
+        action="store_true",
+        help="Skip the conformance pass; judge tests against WPT's docs only.",
     )
     argv = sys.argv[1:]
     split = argv.index("--") if "--" in argv else len(argv)
@@ -85,7 +91,7 @@ def main() -> int:
         output_dir = args.state_dir / "evaluations" / path.parent.name
         cmd = [wpt_gen, "evaluate", str(path), "--output-dir", str(output_dir)]
         cmd += ["--yes-tokens", "--yes-cache"]
-        if spec_urls:
+        if spec_urls and not args.docs_only:
             cmd += ["--spec-urls", ",".join(spec_urls)]
             if requirements.is_file():
                 cmd += ["--requirements", str(requirements)]
