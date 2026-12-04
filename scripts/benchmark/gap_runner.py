@@ -526,7 +526,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     repeats_by_entry: dict[str, dict[str, GapPayload]] = {}
     frozen_ids_by_entry: dict[str, set[str]] = {}
-    kind_by_entry = {entry.id: "unknown" for entry in selected}
     mechanical_failures = 0
     for entry, rep, rep_dir in tasks:
         try:
@@ -559,9 +558,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     model, provider = resolve_run_model_provider(
         [rep_dir for _, _, rep_dir in tasks]
     )
-    flip_report = summarize_flip_rates(
-        repeats_by_entry, frozen_ids_by_entry, kind_by_entry
-    )
+    flip_report = summarize_flip_rates(repeats_by_entry, frozen_ids_by_entry)
     summary = GapScoreSummary(
         verdict_flip_rate=flip_report["overall"],
         mechanical_failures=mechanical_failures,

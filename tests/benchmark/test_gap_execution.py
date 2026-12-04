@@ -695,7 +695,7 @@ def test_score_only_writes_reports_and_does_not_gate_flip_rate(
     assert report["repeats"] == 2
     assert report["flip_rates"]["report_only"] is True
     assert report["flip_rates"]["by_entry"]["corpus-example"] == 0.5
-    assert report["flip_rates"]["by_kind"]["unknown"] == 0.5
+    assert "by_kind" not in report["flip_rates"]
     assert len(report["mechanical_checks"]) == 7
     assert report["entries"][0]["flip_rate"] == 0.5
 

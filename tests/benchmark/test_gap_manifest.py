@@ -233,16 +233,9 @@ def test_parser_rejects_old_manifest_shape(tmp_path: Path) -> None:
         load_gap_manifest(_write_manifest(tmp_path, data))
 
 
-def test_parser_rejects_old_entry_shape(tmp_path: Path) -> None:
+def test_parser_rejects_entry_without_catalog(tmp_path: Path) -> None:
     data = _manifest_data()
-    data["entries"] = [
-        {
-            "id": "example",
-            "feature": "example",
-            "kind": "js-small-spec",
-            "stage": "audit",
-        }
-    ]
+    data["entries"] = [{"id": "example"}]
 
     with pytest.raises(GapManifestError, match='missing or empty "catalog"'):
         load_gap_manifest(_write_manifest(tmp_path, data))

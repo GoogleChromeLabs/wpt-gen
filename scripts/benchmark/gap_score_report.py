@@ -71,17 +71,6 @@ def build_report_markdown(report_json: dict[str, Any]) -> str:
     overall = flips.get("overall")
     lines.append(f"Overall: {_format_float(overall)}")
     lines.extend(
-        [
-            "",
-            "### By feature type",
-            "",
-            "| kind | flip rate |",
-            "| --- | ---: |",
-        ]
-    )
-    for kind, rate in sorted(flips.get("by_kind", {}).items()):
-        lines.append(f"| {kind} | {_format_float(rate)} |")
-    lines.extend(
         ["", "### By entry", "", "| entry | flip rate |", "| --- | ---: |"]
     )
     for entry_id, rate in sorted(flips.get("by_entry", {}).items()):
