@@ -88,7 +88,7 @@ def assert_no_generation(run_dir: Path) -> None:
 
 
 def gap_cli_args(
-    feature: str,
+    entry_id: str,
     rep_dir: Path,
     wpt_dir: Path,
     config: Path | None = None,
@@ -98,7 +98,7 @@ def gap_cli_args(
     cmd = [
         "wpt-gen",
         "generate",
-        feature,
+        entry_id,
         "--wpt-dir",
         str(wpt_dir),
         "--suggestions-only",
@@ -382,7 +382,7 @@ def map_suggestions_to_requirements(
 
 
 def load_repeat_inputs(
-    run_dir: Path, feature: str
+    run_dir: Path, entry_id: str
 ) -> tuple[GapPayload, set[str], list[str], str, list[str]]:
     """Build the scorer inputs from one black-box repeat directory."""
     req_path = run_dir / "requirements.json"
@@ -397,7 +397,7 @@ def load_repeat_inputs(
         if row["id"] and row["spec_quote"]
     }
 
-    resume_path = run_dir / f"resume_{feature}.json"
+    resume_path = run_dir / f"resume_{entry_id}.json"
     resume: Any = json.loads(resume_path.read_text(encoding="utf-8"))
     spec_contents = resume.get("spec_contents") or {}
     snapshot = "\n".join(str(value) for value in spec_contents.values())
