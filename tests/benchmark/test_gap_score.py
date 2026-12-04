@@ -52,7 +52,6 @@ def test_build_report_markdown_shows_checks_and_flip_rates() -> None:
         "summary": {"mechanical_failures": 0, "model": "m", "provider": "p"},
         "flip_rates": {
             "overall": 0.25,
-            "by_kind": {"js-small-spec": 0.25},
             "by_entry": {"corpus-example": 0.25},
             "report_only": True,
         },
@@ -68,7 +67,7 @@ def test_build_report_markdown_shows_checks_and_flip_rates() -> None:
     assert "- `errored_run_is_error`" in report
     assert "Report only; never gated." in report
     assert "Overall: 0.25" in report
-    assert "| js-small-spec | 0.25 |" in report
+    assert "### By feature type" not in report
     assert "| corpus-example | 0.25 |" in report
     assert "model: m" in report
     assert "provider: p" in report

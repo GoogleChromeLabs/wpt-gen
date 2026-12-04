@@ -28,25 +28,14 @@ import yaml
 @dataclass(frozen=True)
 class GapEntry:
     id: str
-    feature: str
-    kind: str
-    stage: str
 
 
 def load_gap_manifest(
     path: Path,
 ) -> tuple[str, str, list[GapEntry]]:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    rows = data.get("gap_corpus", [])
-    entries = [
-        GapEntry(
-            id=row["id"],
-            feature=row["feature"],
-            kind=row["kind"],
-            stage=row["stage"],
-        )
-        for row in rows
-    ]
+    rows = data.get("entries", [])
+    entries = [GapEntry(id=row["id"]) for row in rows]
     return (
         data["wpt_upstream_commit"],
         data["canary"],

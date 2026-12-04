@@ -220,26 +220,18 @@ def check_run_mechanics(
 def summarize_flip_rates(
     repeats_by_entry: dict[str, dict[str, GapPayload]],
     frozen_ids_by_entry: dict[str, set[str]],
-    kind_by_entry: dict[str, str],
 ) -> dict[str, Any]:
-    """Compute report-only verdict flip rates per entry and per feature type."""
+    """Compute report-only verdict flip rates per entry."""
     by_entry = {
         entry_id: score_verdict_flip_rate(
             repeat_payloads, frozen_ids_by_entry.get(entry_id, set())
         )
         for entry_id, repeat_payloads in repeats_by_entry.items()
     }
-    grouped: dict[str, list[float]] = {}
-    for entry_id, rate in by_entry.items():
-        grouped.setdefault(kind_by_entry.get(entry_id, "unknown"), []).append(
-            rate
-        )
-    by_kind = {kind: sum(rates) / len(rates) for kind, rates in grouped.items()}
     overall = sum(by_entry.values()) / len(by_entry) if by_entry else None
     return {
         "overall": overall,
         "by_entry": by_entry,
-        "by_kind": by_kind,
         "report_only": True,
     }
 

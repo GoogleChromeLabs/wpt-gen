@@ -82,7 +82,7 @@ def assert_no_generation(run_dir: Path) -> None:
 
 
 def gap_cli_args(
-    feature: str,
+    entry_id: str,
     rep_dir: Path,
     wpt_dir: Path,
     config: Path | None = None,
@@ -92,7 +92,7 @@ def gap_cli_args(
     cmd = [
         "wpt-gen",
         "generate",
-        feature,
+        entry_id,
         "--wpt-dir",
         str(wpt_dir),
         "--suggestions-only",
@@ -182,7 +182,7 @@ def run_gap_audit(
         assert_no_generation(rep_dir)
 
         cmd = gap_cli_args(
-            entry.feature, rep_dir, wpt_dir, config=config, provider=provider
+            entry.id, rep_dir, wpt_dir, config=config, provider=provider
         )
         completed: subprocess.CompletedProcess[str] | None = None
         for attempt in range(MAX_RETRIES):
@@ -220,7 +220,7 @@ def run_gap_audit(
             json.dumps(
                 {
                     "entry": entry.id,
-                    "feature": entry.feature,
+                    "feature": entry.id,
                     "canary": canary,
                     "wpt_pin": pin,
                     "provider": provider or "",
@@ -376,7 +376,7 @@ def map_suggestions_to_requirements(
 
 
 def load_repeat_inputs(
-    run_dir: Path, feature: str
+    run_dir: Path, entry_id: str
 ) -> tuple[GapPayload, set[str], list[str], str, list[str]]:
     """Build the scorer inputs from one black-box repeat directory."""
     req_path = run_dir / "requirements.json"
@@ -391,7 +391,7 @@ def load_repeat_inputs(
         if row["id"] and row["spec_quote"]
     }
 
-    resume_path = run_dir / f"resume_{feature}.json"
+    resume_path = run_dir / f"resume_{entry_id}.json"
     resume: Any = json.loads(resume_path.read_text(encoding="utf-8"))
     spec_contents = resume.get("spec_contents") or {}
     snapshot = "\n".join(str(value) for value in spec_contents.values())
@@ -516,7 +516,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     repeats_by_entry: dict[str, dict[str, GapPayload]] = {}
     frozen_ids_by_entry: dict[str, set[str]] = {}
-    kind_by_entry = {entry.id: entry.kind for entry in selected}
     mechanical_failures = 0
     for entry, rep, rep_dir in tasks:
         try:
@@ -526,7 +525,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 quotes,
                 snapshot,
                 partition_texts,
-            ) = load_repeat_inputs(rep_dir, entry.feature)
+            ) = load_repeat_inputs(rep_dir, entry.id)
         except (GapHarnessError, OSError, json.JSONDecodeError) as exc:
             mechanical_failures += 1
             sys.stderr.write(f"[warn] {entry.id} rep-{rep}: {exc}\n")
@@ -549,9 +548,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     model, provider = resolve_run_model_provider(
         [rep_dir for _, _, rep_dir in tasks]
     )
-    flip_report = summarize_flip_rates(
-        repeats_by_entry, frozen_ids_by_entry, kind_by_entry
-    )
+    flip_report = summarize_flip_rates(repeats_by_entry, frozen_ids_by_entry)
     summary = GapScoreSummary(
         verdict_flip_rate=flip_report["overall"],
         mechanical_failures=mechanical_failures,
@@ -568,7 +565,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "entries": [
             {
                 "id": entry.id,
-                "kind": entry.kind,
                 "flip_rate": flip_report["by_entry"].get(entry.id),
             }
             for entry in selected

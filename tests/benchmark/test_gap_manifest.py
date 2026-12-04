@@ -24,11 +24,8 @@ def test_parser_returns_pin_canary_and_typed_entries(tmp_path: Path) -> None:
     manifest.write_text(
         "wpt_upstream_commit: pin-value\n"
         "canary: canary-value\n"
-        "gap_corpus:\n"
-        "  - id: corpus-example\n"
-        "    feature: example\n"
-        "    kind: js-small-spec\n"
-        "    stage: audit\n",
+        "entries:\n"
+        "  - id: corpus-example\n",
         encoding="utf-8",
     )
 
@@ -37,10 +34,5 @@ def test_parser_returns_pin_canary_and_typed_entries(tmp_path: Path) -> None:
     assert pin == "pin-value"
     assert canary == "canary-value"
     assert isinstance(entries[0], GapEntry)
-    assert entries[0] == GapEntry(
-        id="corpus-example",
-        feature="example",
-        kind="js-small-spec",
-        stage="audit",
-    )
+    assert entries[0] == GapEntry(id="corpus-example")
     assert "fixture" not in GapEntry.__dataclass_fields__
