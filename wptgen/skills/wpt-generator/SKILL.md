@@ -15,6 +15,7 @@ When asked to generate a WPT from an XML test suggestion, follow these steps:
 ### 1. Parse the test plan entry
 The request is usually a `<test_plan_entry>`: one test file to write, covering one or more `<test_suggestion>` blocks. Test every suggestion it contains.
 - `<file>` (optional): The file the plan suggests writing or extending, as a path from the repository root. Use it unless your research in steps 2–4 shows a better place, and say why in your final message.
+- `<extends>` (optional): `true` when `<file>` is an existing test. Add your subtests to it, reusing its setup and helpers, and leave its existing subtests as they are.
 - `<approach>` (optional): What the planner expects the test to assert and how to observe it. Check it against the spec and existing tests before relying on it.
 
 Extract the following elements from each `<test_suggestion>`, and from the plan entry around it:
@@ -64,7 +65,7 @@ Before creating a new file, rigorously check if the test logic belongs in existi
 6. **Naming Conflicts:** If a file with the proposed name already exists, you MUST either append the new test logic to the existing file (if logically appropriate) or generate a new unique filename by incrementing a numerical suffix (e.g., changing `-001.html` to `-002.html`) to prevent overwriting existing work.
 7. **Existing Test Expansion:** If you detect that the core assertion of the WPT test suggestion is already present in an existing test (i.e. a test perfectly matching the test suggestion exists), you MUST ensure all specification edge cases, permutations, or multi-level DOM configurations are thoroughly exercised, and expand the existing test file as necessary instead of creating a redundant new test.
    - **Handling `.tentative` files:** If an existing `.tentative` file matches your test suggestion, append your new test cases directly to it. **Do NOT remove the `.tentative` suffix or rename the file** to "upgrade" it unless explicitly instructed to do so by the user.
-{% if has_feature_id %}8. **Keep Tests Isolated to the Feature:** Write tests that exercise `<feature_id>` alone wherever possible. Only add to an existing file that `search_feature_tests` returns for `<feature_id>`; if the closest existing file covers a different feature, create a new file instead.
+{% if has_feature_id %}8. **Keep Tests Isolated to the Feature:** Write tests that exercise `<feature_id>` alone wherever possible. Only add to an existing file that the plan entry's `<file>` names, or that `search_feature_tests` returns for `<feature_id>`; otherwise, if the closest existing file covers a different feature, create a new file instead. A file you extend may also be mapped to other features: wpt-gen adds `<feature_id>` to its mapping and keeps the others.
 {% endif %}
 ### 5. Load References & Generate the Test
 **Before writing any code**, you MUST read the appropriate style guides to ensure correct formatting and syntax:

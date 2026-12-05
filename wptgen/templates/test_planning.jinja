@@ -5,6 +5,18 @@ Plan the tests for the web feature `{{ feature_id }}`{% if feature_name %} ({{ f
 {{ directory_listing }}
 </directory_listing>
 {%- endif %}
+{%- if existing_tests %}
+
+<existing_tests>
+{%- for test in existing_tests %}
+  <existing_test path="{{ test.path }}">
+{%- for covered in test.covers %}
+    <covers>{{ covered }}</covers>
+{%- endfor %}
+  </existing_test>
+{%- endfor %}
+</existing_tests>
+{%- endif %}
 {%- for suggestion_xml in suggestions %}
 
 {{ suggestion_xml }}

@@ -38,6 +38,8 @@ from wptgen.utils import extract_xml_tag
 
 # Entries of the target directory listed for the planner.
 MAX_LISTING_ENTRIES = 200
+# Tests the audit cited as covering a requirement, listed for the planner.
+MAX_EXISTING_TESTS = 20
 
 _ENTRY_RE = re.compile(r"(?s)<entry>(.*?)</entry>")
 _SKIPPED_RE = re.compile(
@@ -60,6 +62,28 @@ def _directory_listing(wpt_root: Path, directory: str | None) -> str | None:
         rest = len(names) - MAX_LISTING_ENTRIES
         names = names[:MAX_LISTING_ENTRIES] + [f"... and {rest} more"]
     return "\n".join(names)
+
+
+def _existing_tests(
+    context: WorkflowContext, wpt_root: Path | None
+) -> list[dict[str, Any]]:
+    """The tests the audit cited as covering requirements, most cited first,
+    each with the requirements it covers."""
+    covers: dict[str, list[str]] = {}
+    for requirement in context.requirements:
+        if requirement.get("status") != "covered":
+            continue
+        for test in requirement.get("tests", []):
+            covers.setdefault(test, []).append(
+                escape(f"{requirement['id']}: {requirement['description']}")
+            )
+    tests = sorted(covers, key=lambda test: -len(covers[test]))
+    if wpt_root is not None:
+        tests = [test for test in tests if (wpt_root / test).is_file()]
+    return [
+        {"path": escape(test), "covers": covers[test]}
+        for test in tests[:MAX_EXISTING_TESTS]
+    ]
 
 
 def parse_test_plan(
@@ -149,19 +173,28 @@ async def run_test_planning(
 ) -> dict[str, Any]:
     """Groups the test suggestions into plan entries, one per test file.
 
-    A single suggestion needs no model call: it is its own entry.
+    A single suggestion needs no model call: it is its own entry. An entry
+    `extends` an existing test if its file is already in the checkout.
     """
     suggestions = context.test_suggestions
     requirement_ids = [s["requirement_id"] for s in suggestions]
     if len(suggestions) <= 1:
         return {
             "entries": (
-                [{"file": "", "covers": requirement_ids, "approach": ""}]
+                [
+                    {
+                        "file": "",
+                        "covers": requirement_ids,
+                        "approach": "",
+                        "extends": False,
+                    }
+                ]
                 if suggestions
                 else []
             ),
             "skipped": [],
         }
+    wpt_root = Path(config.wpt_path) if config.wpt_path else None
 
     spec_urls = context.metadata.specs if context.metadata else []
     target_directory = next(
@@ -177,10 +210,9 @@ async def run_test_planning(
         feature_name=context.metadata.name if context.metadata else None,
         target_directory=target_directory,
         directory_listing=(
-            _directory_listing(Path(config.wpt_path), target_directory)
-            if config.wpt_path
-            else None
+            _directory_listing(wpt_root, target_directory) if wpt_root else None
         ),
+        existing_tests=_existing_tests(context, wpt_root),
         suggestions=[
             to_suggestion_xml(s, None, spec_urls) for s in suggestions
         ],
@@ -209,6 +241,10 @@ async def run_test_planning(
     plan, problems = parse_test_plan(response, requirement_ids)
     for problem in problems:
         ui.warning(problem)
+    for entry in plan["entries"]:
+        entry["extends"] = bool(
+            entry["file"] and wpt_root and (wpt_root / entry["file"]).is_file()
+        )
     return plan
 
 
@@ -231,6 +267,7 @@ def plan_entry_xml(
     )
     tags = [
         ("file", entry.get("file")),
+        ("extends", "true" if entry.get("extends") else None),
         ("approach", entry.get("approach")),
         ("feature_id", feature_id),
         *[("related_test", test) for test in related[:MAX_RELATED_TESTS]],

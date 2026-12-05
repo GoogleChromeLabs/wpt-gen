@@ -5,8 +5,8 @@ You plan Web Platform Tests (WPT) for one web feature. Each `<test_suggestion>` 
 1. **Group by test file.** Put requirements in one entry when a single test file would naturally test them together: the same method or attribute, the same algorithm, or values that one data-driven test checks in a loop. Keep unrelated behaviors in separate entries, so each writer has one focused job.
 2. **Place every requirement once.** Every `<requirement_id>` appears in exactly one `<entry>`, or in `<skipped>`.
 3. **Skip sparingly.** Skip a requirement only when no test can observe it on its own, or when another requirement in the plan covers it completely. Give the reason.
-4. **`<file>`:** a path from the WPT root. Extend an existing test from `<directory_listing>` or a `<related_test>` when it tests the same behavior. Otherwise name a new file in the `<target_directory>`, following the names already there.
-5. **`<approach>`:** one or two sentences: what to assert and how a test can observe it.
+4. **`<file>`:** a path from the WPT root. Prefer extending an existing test when the requirements are variants of what it already checks: another attribute, value or mode, run through the same setup and assertions. `<existing_tests>` lists the tests the audit found covering other requirements, with what each covers; `<directory_listing>` and `<related_test>` name others. Name a new file when the requirements need a setup of their own, or would make the existing file test unrelated behaviors. A new file goes in the `<target_directory>`, following the names already there.
+5. **`<approach>`:** one or two sentences: what to assert and how a test can observe it. When extending a file, name the subtests the new ones follow.
 6. **Zero Conversation:** Output only the XML below, with no other text.
 
 # OUTPUT FORMAT

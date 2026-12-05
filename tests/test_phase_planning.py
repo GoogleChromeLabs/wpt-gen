@@ -103,7 +103,9 @@ async def test_run_test_planning_one_suggestion_needs_no_model_call(
     )
 
     assert plan == {
-        "entries": [{"file": "", "covers": ["R1"], "approach": ""}],
+        "entries": [
+            {"file": "", "covers": ["R1"], "approach": "", "extends": False}
+        ],
         "skipped": [],
     }
     generate.assert_not_called()
@@ -116,8 +118,9 @@ async def test_run_test_planning(
     mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
-    """The planner sees the suggestions and the target directory, and runs
-    on the planning phase's model."""
+    """The planner sees the suggestions, the target directory and the tests
+    the audit found covering other requirements, and runs on the planning
+    phase's model. An entry whose file exists extends it."""
     (tmp_path / "api").mkdir()
     (tmp_path / "api" / "basic.html").write_text("")
     mock_config.wpt_path = str(tmp_path)
@@ -128,13 +131,22 @@ async def test_run_test_planning(
         "wptgen.phases.planning.generate_safe",
         new_callable=AsyncMock,
         return_value=(
-            "<test_plan><entry><file>api/a.html</file><covers>R1, R2</covers>"
-            "<approach>A</approach></entry></test_plan>"
+            "<test_plan><entry><file>api/a.html</file><covers>R1</covers>"
+            "<approach>A</approach></entry><entry><file>api/basic.html"
+            "</file><covers>R2</covers></entry></test_plan>"
         ),
     )
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "D", ["https://spec/#x"]),
+        requirements=[
+            {
+                "id": "R0",
+                "description": "R0 behavior",
+                "status": "covered",
+                "tests": ["api/basic.html", "api/gone.html"],
+            }
+        ],
         test_suggestions=[_suggestion("R1"), _suggestion("R2")],
     )
 
@@ -147,10 +159,26 @@ async def test_run_test_planning(
     )
 
     assert plan["entries"] == [
-        {"file": "api/a.html", "covers": ["R1", "R2"], "approach": "A"}
+        {
+            "file": "api/a.html",
+            "covers": ["R1"],
+            "approach": "A",
+            "extends": False,
+        },
+        {
+            "file": "api/basic.html",
+            "covers": ["R2"],
+            "approach": "",
+            "extends": True,
+        },
     ]
     prompt = generate.call_args.args[0]
     assert '<directory_listing path="api">\nbasic.html\n' in prompt
+    assert (
+        '<existing_test path="api/basic.html">\n'
+        "    <covers>R0: R0 behavior</covers>\n"
+        "  </existing_test>\n</existing_tests>"
+    ) in prompt
     assert "<requirement_id>R2</requirement_id>" in prompt
     assert generate.call_args.kwargs[
         "model"

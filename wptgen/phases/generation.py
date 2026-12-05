@@ -109,9 +109,10 @@ async def run_test_generation(
         ]
         if entry["approach"]:
             lines.append(entry["approach"])
-        ui.report_test_suggestion(
-            i + 1, entry["file"] or "New test file", "\n".join(lines), None
-        )
+        title = entry["file"] or "New test file"
+        if entry.get("extends"):
+            title = f"Extend {title}"
+        ui.report_test_suggestion(i + 1, title, "\n".join(lines), None)
         if config.yes_tests or ui.confirm("Generate this test?"):
             approved_suggestions_xml.append(
                 plan_entry_xml(
