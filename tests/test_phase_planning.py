@@ -118,11 +118,13 @@ async def test_run_test_planning(
     mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
-    """The planner sees the suggestions, the target directory and the tests
-    the audit found covering other requirements, and runs on the planning
-    phase's model. An entry whose file exists extends it."""
+    """The planner sees the suggestions, the target directory, the tests
+    the audit found covering other requirements and the related tests, and
+    runs on the planning phase's model. An entry whose file exists extends
+    it."""
     (tmp_path / "api").mkdir()
     (tmp_path / "api" / "basic.html").write_text("")
+    (tmp_path / "api" / "ctor.html").write_text("")
     mock_config.wpt_path = str(tmp_path)
     mocker.patch(
         "wptgen.phases.planning.confirm_prompts", new_callable=AsyncMock
@@ -147,6 +149,11 @@ async def test_run_test_planning(
                 "tests": ["api/basic.html", "api/gone.html"],
             }
         ],
+        related_test_search={
+            "related": [
+                {"path": "api/ctor.html", "covers": ["R1"], "reason": "<v>"}
+            ]
+        },
         test_suggestions=[_suggestion("R1"), _suggestion("R2")],
     )
 
@@ -177,6 +184,9 @@ async def test_run_test_planning(
     assert (
         '<existing_test path="api/basic.html">\n'
         "    <covers>R0: R0 behavior</covers>\n"
+        "  </existing_test>\n"
+        '  <existing_test path="api/ctor.html">\n'
+        "    <checks>&lt;v&gt;</checks>\n"
         "  </existing_test>\n</existing_tests>"
     ) in prompt
     assert "<requirement_id>R2</requirement_id>" in prompt

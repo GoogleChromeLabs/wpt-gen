@@ -38,7 +38,7 @@ from wptgen.utils import extract_xml_tag
 
 # Entries of the target directory listed for the planner.
 MAX_LISTING_ENTRIES = 200
-# Tests the audit cited as covering a requirement, listed for the planner.
+# Existing tests listed for the planner.
 MAX_EXISTING_TESTS = 20
 
 _ENTRY_RE = re.compile(r"(?s)<entry>(.*?)</entry>")
@@ -68,7 +68,8 @@ def _existing_tests(
     context: WorkflowContext, wpt_root: Path | None
 ) -> list[dict[str, Any]]:
     """The tests the audit cited as covering requirements, most cited first,
-    each with the requirements it covers."""
+    each with the requirements it covers, then the related tests it didn't
+    cite. Related tests carry what the search found them checking."""
     covers: dict[str, list[str]] = {}
     for requirement in context.requirements:
         if requirement.get("status") != "covered":
@@ -78,10 +79,19 @@ def _existing_tests(
                 escape(f"{requirement['id']}: {requirement['description']}")
             )
     tests = sorted(covers, key=lambda test: -len(covers[test]))
+    checks: dict[str, str] = {}
+    for related in context.related_test_search.get("related", []):
+        checks[related["path"]] = escape(related.get("reason", ""))
+        if related["path"] not in covers:
+            tests.append(related["path"])
     if wpt_root is not None:
         tests = [test for test in tests if (wpt_root / test).is_file()]
     return [
-        {"path": escape(test), "covers": covers[test]}
+        {
+            "path": escape(test),
+            "covers": covers.get(test, []),
+            "checks": checks.get(test),
+        }
         for test in tests[:MAX_EXISTING_TESTS]
     ]
 

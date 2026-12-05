@@ -13,6 +13,9 @@ Plan the tests for the web feature `{{ feature_id }}`{% if feature_name %} ({{ f
 {%- for covered in test.covers %}
     <covers>{{ covered }}</covers>
 {%- endfor %}
+{%- if test.checks %}
+    <checks>{{ test.checks }}</checks>
+{%- endif %}
   </existing_test>
 {%- endfor %}
 </existing_tests>

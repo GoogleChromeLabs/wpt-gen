@@ -434,11 +434,15 @@ def test_engine_hydrate_context(
     (Path(mock_config.state_dir) / "test_suggestions.json").write_text(
         '{"audit_response": "<test-audit/>"}', encoding="utf-8"
     )
+    (Path(mock_config.state_dir) / "related_tests.json").write_text(
+        '{"terms": ["x"]}', encoding="utf-8"
+    )
 
     engine = WPTGenEngine(mock_config, ui_mock)
     context = engine._hydrate_context("mock_feature")
 
     assert context.requirements_xml == "<test-reqs/>"
+    assert context.related_test_search == {"terms": ["x"]}
     assert context.audit_response == "<test-audit/>"
     assert context.feature_id == "mock_feature"
 
@@ -856,6 +860,7 @@ async def test_resume_gathers_missing_context(
     saved = WorkflowContext(
         feature_id="feat-id",
         audit_response="audit",
+        related_test_search={"terms": ["x"]},
         test_suggestions=[{"requirement_id": "R1"}],
         test_plan={"entries": [{"file": "a.html", "covers": ["R1"]}]},
     )
@@ -882,3 +887,4 @@ async def test_resume_gathers_missing_context(
     assert context.metadata is not None
     assert context.test_plan == saved.test_plan
     assert context.audit_response == "audit"
+    assert context.related_test_search == {"terms": ["x"]}

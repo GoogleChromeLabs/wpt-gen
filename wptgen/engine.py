@@ -68,6 +68,7 @@ __all__ = [
 _LATER_PHASE_FIELDS = (
     "requirements_xml",
     "requirements",
+    "related_test_search",
     "audit_response",
     "test_suggestions",
     "test_plan",
@@ -162,6 +163,14 @@ class WPTGenEngine:
                     req_data = json.load(f)
                 context.requirements_xml = req_data.get("requirements_xml")
                 context.requirements = req_data.get("requirements") or []
+            except Exception:
+                pass
+
+        related_file = state_dir / "related_tests.json"
+        if related_file.exists():
+            try:
+                with open(related_file, encoding="utf-8") as f:
+                    context.related_test_search = json.load(f) or {}
             except Exception:
                 pass
 
