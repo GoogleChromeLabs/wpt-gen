@@ -305,5 +305,5 @@ async def test_run_coverage_audit_always_brief_suggestions(
     )
 
     system_template_mock.render.assert_called_once_with(
-        brief_suggestions=True, spec_urls=[]
+        brief_suggestions=True, spec_urls=[], related_tests=False
     )

@@ -94,6 +94,9 @@ class Config:
     skip_run: bool = False
     # Phase 5: map generated tests in WEB_FEATURES.yml (--no-wf-yml-update).
     map_web_features: bool = True
+    # Search WPT for tests of the feature that aren't mapped to it, before
+    # the audit (--find-related-tests).
+    find_related_tests: bool = False
     fail_on_flagged: bool = False
     evaluator_skip_lints: bool = False
     max_retries: int = 3
@@ -442,6 +445,7 @@ def load_config(
         WorkflowPhase.REQUIREMENTS_EXTRACTION.value: (
             ModelCategory.REASONING.value
         ),
+        WorkflowPhase.RELATED_TESTS.value: ModelCategory.REASONING.value,
         WorkflowPhase.COVERAGE_AUDIT.value: ModelCategory.REASONING.value,
         WorkflowPhase.PLANNING.value: ModelCategory.REASONING.value,
         WorkflowPhase.GENERATION.value: ModelCategory.LIGHTWEIGHT.value,

@@ -35,6 +35,7 @@ from wptgen.phases.coverage_audit import (
     run_coverage_audit,
 )
 from wptgen.phases.mapping import run_web_features_mapping
+from wptgen.phases.related_tests import run_related_test_discovery
 from wptgen.phases.generation import run_test_generation
 from wptgen.phases.requirements_extraction import (
     run_requirements_extraction,
@@ -275,6 +276,12 @@ class WPTGenEngine:
         ):
             self._save_requirements(context)
 
+        elif phase == WorkflowPhase.RELATED_TESTS:
+            with open(
+                state_dir / "related_tests.json", "w", encoding="utf-8"
+            ) as f:
+                json.dump(context.related_test_search, f, indent=2)
+
         elif phase == WorkflowPhase.COVERAGE_AUDIT and context.audit_response:
             # The audit adds each requirement's verdict.
             self._save_requirements(context)
@@ -334,6 +341,7 @@ class WPTGenEngine:
 
         phases_order = [
             WorkflowPhase.REQUIREMENTS_EXTRACTION,
+            WorkflowPhase.RELATED_TESTS,
             WorkflowPhase.COVERAGE_AUDIT,
             WorkflowPhase.PLANNING,
             WorkflowPhase.GENERATION,
@@ -412,6 +420,17 @@ class WPTGenEngine:
             )
         elif context.requirements_xml and not context.requirements:
             context.requirements = structured_requirements(context)
+
+        # Tests of the feature that aren't mapped to it, for the audit.
+        if self.config.find_related_tests and should_run(
+            WorkflowPhase.RELATED_TESTS, bool(context.related_test_search)
+        ):
+            context.related_test_search = await run_related_test_discovery(
+                context, self.config, self.llm, self.ui, self.jinja_env
+            )
+            context.audit_response = None
+            self._save_resume_state(context)
+            self._save_phase_artifacts(context, WorkflowPhase.RELATED_TESTS)
 
         # Phase 3: Coverage Audit
         if should_run(

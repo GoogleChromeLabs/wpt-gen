@@ -109,19 +109,24 @@ def structured_requirements(context: WorkflowContext) -> list[dict[str, Any]]:
     return requirements
 
 
-def _audited_tests(
-    context: WorkflowContext, wpt_root: Path | None
-) -> list[str]:
-    """The audited tests, as paths from the WPT root."""
+def _repository_paths(paths: list[str], wpt_root: Path | None) -> list[str]:
     tests = []
-    for path in (
-        context.wpt_context.test_contents if context.wpt_context else []
-    ):
+    for path in paths:
         if wpt_root is not None and Path(path).is_relative_to(wpt_root):
             tests.append(Path(path).relative_to(wpt_root).as_posix())
         else:
             tests.append(path.lstrip("/"))
     return tests
+
+
+def _audited_tests(
+    context: WorkflowContext, wpt_root: Path | None
+) -> list[str]:
+    """The audited tests, as paths from the WPT root."""
+    return _repository_paths(
+        list(context.wpt_context.test_contents) if context.wpt_context else [],
+        wpt_root,
+    )
 
 
 def record_audit_verdicts(
@@ -133,7 +138,12 @@ def record_audit_verdicts(
 
     def resolve(cited: str) -> str:
         cited = cited.strip().strip("`").lstrip("/")
-        matches = [test for test in audited if test.endswith(f"/{cited}")]
+        # A bare file name, or the absolute path the audit was shown.
+        matches = [
+            test
+            for test in audited
+            if test.endswith(f"/{cited}") or cited.endswith(f"/{test}")
+        ]
         if cited in audited or len(matches) != 1:
             return cited
         return matches[0]
@@ -180,12 +190,16 @@ def audit_hints(
       Up to MAX_RELATED_TESTS repository paths of tests the audit cited as
       covering other requirements (those in the suggestion's category first,
       most cited first), and the directory that holds most of the audited
-      tests, or None if no tests were audited.
+      tests mapped to the feature, or of the related tests if none are
+      mapped. The directory is None if no tests were audited.
     """
     tests = _audited_tests(context, wpt_root)
     if not tests:
         return [], None
-    directories = Counter(posixpath.dirname(test) for test in tests)
+    assert context.wpt_context is not None
+    unmapped = _repository_paths(context.wpt_context.related_tests, wpt_root)
+    mapped = [test for test in tests if test not in unmapped]
+    directories = Counter(posixpath.dirname(test) for test in mapped or tests)
     target_directory = directories.most_common(1)[0][0]
 
     same_category: Counter[str] = Counter()

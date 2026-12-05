@@ -28,6 +28,7 @@ You can explicitly resume a workflow using the `--resume-from` and `--state-dir`
 This flag tells WPT-Gen to skip all phases prior to the specified phase and begin execution there. Valid phases are:
 - `context_assembly` (Phase 1)
 - `requirements_extraction` (Phase 2)
+- `related_tests` (between Phases 2 and 3, with `--find-related-tests`)
 - `coverage_audit` (Phase 3)
 - `generation` (Phase 4)
 
