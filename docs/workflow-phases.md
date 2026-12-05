@@ -36,6 +36,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
         *   **System Prompt:** `requirements_extraction_system.jinja`
         *   **User Prompt:** `requirements_extraction.jinja`
     *   A request that still fails after the LLM client's retries fails the phase; a failed category is never treated as one with no requirements.
+    *   The feature description only sets the scope: the prompts say to follow the spec where they disagree. In categorized extraction, the first category's call also reports claims in the description that the spec contradicts, each with the spec text that contradicts it. A claim is kept only if that text is found in the spec; it's printed as a warning and saved as `description_conflicts` in `requirements.json`.
     *   Categories are extracted in separate calls, so the same rule can come back under two of them. A requirement whose spec quote repeats an earlier one is dropped, with a message naming the one it repeats.
 
 ## Related Tests (`related_tests.py`, with `--find-related-tests`)

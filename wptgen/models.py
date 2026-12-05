@@ -239,6 +239,8 @@ class WorkflowContext:
     # The search for related tests: its terms, candidates and the tests
     # judged to test a requirement. Empty if it didn't run.
     related_test_search: dict[str, Any] = field(default_factory=dict)
+    # Claims in the feature description that the spec contradicts.
+    description_conflicts: list[dict[str, str]] = field(default_factory=list)
     audit_response: str | None = None
     suggestions: list[str] = field(default_factory=list)
     # One per uncovered requirement, built by wpt-gen after the audit.
@@ -276,6 +278,7 @@ class WorkflowContext:
             "requirements_xml": self.requirements_xml,
             "requirements": self.requirements,
             "related_test_search": self.related_test_search,
+            "description_conflicts": self.description_conflicts,
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
             "test_suggestions": self.test_suggestions,
@@ -343,6 +346,7 @@ class WorkflowContext:
             requirements_xml=data.get("requirements_xml"),
             requirements=data.get("requirements") or [],
             related_test_search=data.get("related_test_search") or {},
+            description_conflicts=data.get("description_conflicts") or [],
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),
             test_suggestions=data.get("test_suggestions") or [],

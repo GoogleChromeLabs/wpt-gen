@@ -15,6 +15,7 @@
 """Phase 2: Requirements Extraction - Identifying normative requirements."""
 
 import asyncio
+import html
 import re
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from wptgen.models import (
     WorkflowError,
     WorkflowPhase,
 )
+from wptgen.phases.suggestions import locate_quote
 from wptgen.phases.utils import (
     confirm_prompts,
     generate_safe,
@@ -150,6 +152,30 @@ async def run_requirements_extraction(
     return requirements_xml
 
 
+_CONFLICT_RE = re.compile(
+    r"(?s)<description_conflict>(.*?)</description_conflict>"
+)
+
+
+def description_conflicts(
+    response: str, context: WorkflowContext
+) -> list[dict[str, str]]:
+    """The feature description's claims that the model found the spec
+    contradicts, each kept only if its spec quote is in the spec text."""
+    conflicts = []
+    for block in _CONFLICT_RE.findall(response):
+        claim = html.unescape((extract_xml_tag(block, "claim") or "").strip())
+        quote = html.unescape(
+            (extract_xml_tag(block, "spec_quote") or "").strip()
+        )
+        spec_url, _ = locate_quote(quote, context)
+        if claim and spec_url:
+            conflicts.append(
+                {"claim": claim, "spec_quote": quote, "spec_url": spec_url}
+            )
+    return conflicts
+
+
 # CSS specs: the CSS Working Group's drafts (not CSSOM, which defines
 # interfaces) and the W3C's CSS recommendations, such as CSS 2.
 _CSS_SPEC_RE = re.compile(
@@ -218,7 +244,9 @@ async def run_requirements_extraction_categorized(
         category_prompts = []
         category_system_prompts = []
 
-        for category_name, category_description in categories:
+        for index, (category_name, category_description) in enumerate(
+            categories
+        ):
             extraction_prompt = jinja_env.get_template(
                 "requirements_extraction_categorized.jinja"
             ).render(
@@ -235,6 +263,8 @@ async def run_requirements_extraction_categorized(
                 category_description=category_description,
                 has_mdn=bool(context.mdn_contents),
                 has_explainer=bool(context.explainer_contents),
+                # One call checks the description against the spec.
+                check_description=index == 0 and bool(metadata.description),
             )
             category_prompts.append(extraction_prompt)
             category_system_prompts.append(extraction_system_prompt)
@@ -325,6 +355,16 @@ async def run_requirements_extraction_categorized(
         # quote is too short to tell rules apart, such as a table row
         # ("| defaultValue | 0 |") that several attributes share.
         ids_by_quote: dict[str, str] = {}
+
+        context.description_conflicts = description_conflicts(
+            responses[0] or "", context
+        )
+        for conflict in context.description_conflicts:
+            ui.warning(
+                "The feature description may contradict the spec: "
+                f'"{conflict["claim"]}". The spec says: '
+                f'"{conflict["spec_quote"]}" ({conflict["spec_url"]})'
+            )
 
         for (name, _), response in zip(categories, responses, strict=True):
             if not response:

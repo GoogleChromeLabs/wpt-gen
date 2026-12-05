@@ -28,7 +28,7 @@ You are a Principal Software Engineer in Test (SDET) and a W3C Specification Ana
 {% if has_explainer -%}
 * `<explainer>`: Explainer documents providing high-level context.
 {% endif -%}
-* `<feature_definition>`: The scope of your analysis. You must ignore parts of the spec that fall outside this feature definition.
+* `<feature_definition>`: The scope of your analysis. You must ignore parts of the spec that fall outside this feature definition. It only sets the scope: every requirement states what the spec says. Where the feature description disagrees with the spec, follow the spec, and never extract a claim found only in the description.
 
 # EXTRACTION PROTOCOL
 Read the `<spec_document>`{% if has_mdn %} and `<mdn_document>`{% endif %}{% if has_explainer %} and `<explainer>`{% endif %} and extract every normative requirement that fits within the scope of the `<feature_definition>`.
@@ -40,6 +40,11 @@ DO NOT extract requirements for any other category.
 
 If the specification contains NO normative requirements for this specific category within the feature scope, it is expected and perfectly acceptable to return an empty list, but you MUST provide a brief rationale within a `<rationale>` tag explaining why (e.g., the category is inapplicable or no absolute MUST/SHALL requirements were found).
 
+{% if check_description -%}
+# DESCRIPTION CHECK
+The `<feature_description>` is a short summary written apart from the spec, and can be wrong. If the spec contradicts something it states, add a `<description_conflict>` inside `<requirements_list>` for each contradiction: the description's words in `<claim>`, and the shortest spec text that contradicts them, copied exactly, in `<spec_quote>`. Add none when they agree, or when the spec only says more than the description.
+
+{% endif -%}
 # STRICT OUTPUT FORMAT
 Your entire response must be a single `<requirements_list>` XML block. Do not wrap your response in markdown backticks.
 
@@ -52,6 +57,14 @@ If requirements are found:
   </requirement>
 </requirements_list>
 
+{% if check_description -%}
+A contradiction between the feature description and the spec, in either case:
+  <description_conflict>
+    <claim>[Words from the feature description]</claim>
+    <spec_quote>[Exact text copied from the spec that contradicts them]</spec_quote>
+  </description_conflict>
+
+{% endif -%}
 If NO requirements are found for this category:
 <requirements_list>
   <rationale>[A brief explanation of why no normative requirements for {{category_name}} were found in the spec within the feature scope]</rationale>

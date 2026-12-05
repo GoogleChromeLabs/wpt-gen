@@ -282,6 +282,7 @@ class WPTGenEngine:
                 {
                     "requirements_xml": context.requirements_xml,
                     "requirements": context.requirements,
+                    "description_conflicts": context.description_conflicts,
                 },
                 f,
                 indent=2,

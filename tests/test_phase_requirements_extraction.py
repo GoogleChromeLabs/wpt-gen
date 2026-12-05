@@ -379,6 +379,62 @@ def test_requirement_categories() -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_requirements_extraction_categorized_description_conflicts(
+    mock_config: Config,
+    mock_ui: MagicMock,
+    mock_llm: MagicMock,
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    """The first category's call checks the description against the spec,
+    and a conflict is kept only if its quote is in the spec."""
+    context = WorkflowContext(
+        feature_id="feat",
+        metadata=FeatureMetadata("Feat", "Margins never collapse.", ["u"]),
+        spec_contents={"u": "Sibling margins collapse."},
+    )
+    jinja_env = MagicMock()
+    render = jinja_env.get_template.return_value.render
+    render.return_value = "Mock Template"
+    empty = (
+        "<requirements_list><rationale>None.</rationale></requirements_list>"
+    )
+    mocker.patch(
+        "wptgen.phases.requirements_extraction.generate_safe",
+        side_effect=[
+            '<requirements_list><requirement id="R1">'
+            "<category>Existence</category><description>D1</description>"
+            "</requirement><description_conflict>"
+            "<claim>Margins never collapse.</claim>"
+            "<spec_quote>Sibling margins collapse.</spec_quote>"
+            "</description_conflict><description_conflict>"
+            "<claim>Never.</claim><spec_quote>Made up.</spec_quote>"
+            "</description_conflict></requirements_list>",
+            *[empty] * 4,
+        ],
+    )
+
+    await run_requirements_extraction_categorized(
+        context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
+    )
+
+    assert context.description_conflicts == [
+        {
+            "claim": "Margins never collapse.",
+            "spec_quote": "Sibling margins collapse.",
+            "spec_url": "u",
+        }
+    ]
+    mock_ui.warning.assert_called_once()
+    checks = [
+        call.kwargs["check_description"]
+        for call in render.call_args_list
+        if "check_description" in call.kwargs
+    ]
+    assert checks == [True, False, False, False, False]
+
+
+@pytest.mark.asyncio
 async def test_run_requirements_extraction_categorized_drops_repeats(
     mock_config: Config,
     mock_ui: MagicMock,

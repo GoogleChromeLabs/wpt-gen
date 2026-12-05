@@ -51,7 +51,7 @@ def _positions(needle: str, text: str) -> list[int]:
     return [match.start() for match in re.finditer(re.escape(needle), text)]
 
 
-def _locate_quote(
+def locate_quote(
     quote: str, context: WorkflowContext
 ) -> tuple[str | None, list[str]]:
     """The spec URL a quote comes from, and the anchors it falls under: those
@@ -97,7 +97,7 @@ def structured_requirements(context: WorkflowContext) -> list[dict[str, Any]]:
             field: html.unescape(extract_xml_tag(block, field) or "")
             for field in ("category", "description", "spec_quote")
         }
-        spec_url, anchors = _locate_quote(fields["spec_quote"], context)
+        spec_url, anchors = locate_quote(fields["spec_quote"], context)
         requirements.append(
             {
                 "id": req_id.group(1),
