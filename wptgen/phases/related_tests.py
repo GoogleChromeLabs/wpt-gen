@@ -66,9 +66,7 @@ _NOT_TEST_RE = re.compile(
 _TERM_RE = re.compile(r"(?s)<term>(.*?)</term>")
 _LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
 _HELP_REL_RE = re.compile(r"""\brel\s*=\s*["']?help\b""", re.IGNORECASE)
-_HREF_FRAGMENT_RE = re.compile(
-    r"""\bhref\s*=\s*["']?[^"'#\s>]*#([^"'\s>]+)""", re.IGNORECASE
-)
+_HREF_RE = re.compile(r"""\bhref\s*=\s*["']?([^"'\s>]+)""", re.IGNORECASE)
 _RELATED_RE = re.compile(
     r'(?s)<related_test\s+path="([^"]+)"\s*>(.*?)</related_test>'
 )
@@ -138,13 +136,21 @@ def rank_candidates(
     )
 
 
+def help_links(text: str) -> list[str]:
+    """The URLs of a test's `<link rel="help">` spec links."""
+    return [
+        href
+        for tag in _LINK_TAG_RE.findall(text)
+        if _HELP_REL_RE.search(tag)
+        for href in _HREF_RE.findall(tag)
+    ]
+
+
 def help_fragments(text: str) -> set[str]:
     """The fragments of a test's `<link rel="help">` spec links."""
-    fragments = set()
-    for tag in _LINK_TAG_RE.findall(text):
-        if _HELP_REL_RE.search(tag):
-            fragments.update(_HREF_FRAGMENT_RE.findall(tag))
-    return fragments
+    return {
+        link.split("#", 1)[1] for link in help_links(text) if "#" in link
+    } - {""}
 
 
 def _spec_sections(context: WorkflowContext) -> set[str]:

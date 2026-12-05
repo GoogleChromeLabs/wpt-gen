@@ -36,6 +36,7 @@ from wptgen.phases.coverage_audit import (
 )
 from wptgen.phases.mapping import run_web_features_mapping
 from wptgen.phases.related_tests import run_related_test_discovery
+from wptgen.phases.spec_expansion import run_spec_expansion
 from wptgen.phases.generation import run_test_generation
 from wptgen.phases.requirements_extraction import (
     run_requirements_extraction,
@@ -403,6 +404,16 @@ class WPTGenEngine:
             except ValueError as e:
                 self.ui.error(str(e))
                 raise WorkflowError(f"Directory inference failed: {e}") from e
+
+        # More spec sections for extraction, beyond the feature's own.
+        if self.config.expand_specs and should_run(
+            WorkflowPhase.REQUIREMENTS_EXTRACTION,
+            bool(context.requirements_xml),
+        ):
+            await run_spec_expansion(
+                context, self.config, self.llm, self.ui, self.jinja_env
+            )
+            self._save_resume_state(context)
 
         # Phase 2: Requirements Extraction
         if should_run(

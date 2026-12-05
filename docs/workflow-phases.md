@@ -11,6 +11,15 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 *   **Spec anchors:** While converting a spec to Markdown, wpt-gen records where each definition, heading and section id falls in the text (`WorkflowContext.spec_anchors`), so a spec quote can later be traced to the anchors it falls under.
 *   **LLM Integration:** None. This phase is entirely focused on gathering local and remote factual data deterministically to feed the subsequent phases.
 
+## Spec Expansion (`spec_expansion.py`, with `--expand-specs`)
+
+*   **Responsibility:** Adds spec sections that define the feature's behavior beyond the ones it links, so a user doesn't have to find them and pass them with `--spec-urls`. For example, `display: flow-root` links one css-display-3 section, but CSS 2 defines how its block formatting context behaves. Runs between Phase 1 and Phase 2, only with `--expand-specs`.
+*   **Steps:**
+    1. The candidates are the section headings (`h2`–`h4`, without boilerplate such as the index) of the feature's own specs, of up to 5 specs its sections link to, most linked first, and of the specs its mapped tests link to with `<link rel="help">`. The sections already read, and those that contain them, are left out. Each heading notes how many mapped tests link to it.
+    2. One model call (`spec_expansion_system.jinja`, `spec_expansion.jinja`) picks up to 6 sections that define the feature's behavior.
+    3. Each picked section is fetched and sliced like the feature's own, and added to the spec text extraction reads, up to 30,000 characters in all. The added sections are printed.
+*   **LLM Integration:** Uses the `spec_expansion` phase's model.
+
 ## Phase 2: Requirements Extraction (`requirements_extraction.py`)
 
 *   **Responsibility:** Synthesizes specification text into structured, granular technical requirements. It supports parallel, categorized, and iterative extraction modes for complex or large specs.

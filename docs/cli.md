@@ -44,6 +44,7 @@ After generation, `wpt-gen` maps each new test to the features the generator dec
 | `--resume-from` | Resume the workflow explicitly from a specific phase (`context_assembly`, `requirements_extraction`, `related_tests`, `coverage_audit`, `planning`, `generation`). |
 | `--state-dir` | Directory containing the necessary artifacts to hydrate the requested phase (alias: `--tests-dir`). |
 | `--suggestions-only` | Stop after generating test suggestions. Skip the actual test file generation. |
+| `--expand-specs` | Before extracting requirements, add the spec sections that define the feature's behavior beyond its own, chosen by a model from the specs its sections and mapped tests link to. See [Spec Expansion](workflow-phases.md#spec-expansion-spec_expansionpy-with---expand-specs). |
 | `--find-related-tests` | Before the audit, search WPT for tests of the feature that aren't mapped to it, and audit those too. See [Related Tests](workflow-phases.md#related-tests-related_testspy-with---find-related-tests). |
 | `--brief-suggestions` | Only generate test titles and descriptions for suggestions, omitting detailed test suggestions. |
 | `--yes-tokens` | Automatically confirm all prompts related to LLM token counts. |

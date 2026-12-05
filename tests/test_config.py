@@ -42,6 +42,7 @@ def test_load_config_default_gemini_happy_path(
     }
     assert config.phase_model_mapping == {
         "requirements_extraction": "reasoning",
+        "spec_expansion": "reasoning",
         "related_tests": "reasoning",
         "coverage_audit": "reasoning",
         "planning": "reasoning",
