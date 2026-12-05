@@ -79,6 +79,28 @@ REQUIREMENT_CATEGORIES = [
     ),
 ]
 
+# For CSS features, whose specs define values and layout rather than
+# interfaces, exceptions and caching.
+CSS_REQUIREMENT_CATEGORIES = [
+    (
+        "Values",
+        "Rules defining the feature's syntax, initial values, inheritance, "
+        "and computed or used values, including how invalid values are "
+        "handled.",
+    ),
+    (
+        "Layout",
+        "Rules defining the boxes the feature generates and how they are laid "
+        "out: formatting contexts, sizing, positioning, margins and floats.",
+    ),
+    (
+        "Interactions",
+        "Rules defining how the feature combines with other properties, "
+        "elements and layout modes, such as when the element is a flex or "
+        "grid item, absolutely positioned or replaced, if any.",
+    ),
+]
+
 
 class DataSource(StrEnum):
     """Source of web feature metadata."""
@@ -140,6 +162,8 @@ class FeatureMetadata:
     source: DataSource = DataSource.WEB_FEATURES
     explainer_links: list[str] = field(default_factory=list)
     wpt_descr: str | None = None
+    # Browser compat data keys, such as "css.properties.display.flow-root".
+    compat_features: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the metadata to a dictionary."""

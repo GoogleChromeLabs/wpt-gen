@@ -20,7 +20,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 from jinja2 import Environment, PackageLoader, select_autoescape
 
-from wptgen.models import REQUIREMENT_CATEGORIES
+from wptgen.models import CSS_REQUIREMENT_CATEGORIES, REQUIREMENT_CATEGORIES
 
 
 @dataclass
@@ -182,12 +182,18 @@ class MarkdownReportRenderer:
     ) -> dict[str, Any]:
         """Groups and maps data into the structure expected by the template."""
 
+        css_names = {name for name, _ in CSS_REQUIREMENT_CATEGORIES}
+        known = (
+            CSS_REQUIREMENT_CATEGORIES
+            if any(row.category in css_names for row in audit_rows)
+            else REQUIREMENT_CATEGORIES
+        )
         categories: dict[str, dict[str, Any]] = {
             cat_name: {
                 "status": "No test suggestions applicable",
                 "records": [],
             }
-            for cat_name, _ in REQUIREMENT_CATEGORIES
+            for cat_name, _ in known
         }
 
         for row in audit_rows:

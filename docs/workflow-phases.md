@@ -17,7 +17,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 *   **Inputs:** `WorkflowContext` (containing the spec context), `Config`, `LLMClient`, `UIProvider`, `jinja_env`, and an optional cache directory `Path`.
 *   **Outputs:** A string of XML containing the extracted requirements, which is then attached to `WorkflowContext.requirements_xml`. The same requirements are kept as structured data in `WorkflowContext.requirements` and `requirements.json`, each with the spec URL its quote was found in and the spec `anchors` it falls under: those inside the quote, or else the nearest definition or heading id before it.
 *   **LLM Integration:** Uses the LLM extensively to process the raw HTML/text of the spec and transform normative statements into isolated, testable requirements. It utilizes three different versions of prompts depending on configuration flags:
-    *   **Categorized (Default):** Extracts requirements mapped to logical categories (e.g., API behavior, security, IDL).
+    *   **Categorized (Default):** Extracts requirements in one call per category: Existence, Common Use Cases, Error Scenarios, Invalidation and Integration. A CSS feature, one whose compat data keys are all `css.` keys (or, without keys, whose specs are all CSS specs), uses Values, Layout and Interactions instead.
         *   **System Prompt:** `requirements_extraction_categorized_system.jinja`
         *   **User Prompt:** `requirements_extraction_categorized.jinja`
     *   **Iterative (via `--detailed-requirements` flag):** Iterates through the specification chunk by chunk for very large and complex specs.

@@ -23,6 +23,7 @@ from pytest_mock import MockerFixture
 from wptgen.config import Config
 from wptgen.models import FeatureMetadata, WorkflowContext, WorkflowError
 from wptgen.phases.requirements_extraction import (
+    requirement_categories,
     run_requirements_extraction,
     run_requirements_extraction_categorized,
 )
@@ -348,6 +349,33 @@ async def test_run_requirements_extraction_categorized(
     assert "<category>Existence</category>" in res
     assert "<category>Integration</category>" in res
     assert res.count("<requirement id=") == 5
+
+
+def test_requirement_categories() -> None:
+    """CSS categories for a CSS feature, by its compat keys or, without any,
+    by its specs."""
+
+    def categories(keys: list[str], urls: list[str]) -> list[str]:
+        context = WorkflowContext(
+            metadata=FeatureMetadata("F", "D", [], compat_features=keys),
+            spec_contents=dict.fromkeys(urls, "Spec"),
+        )
+        return [name for name, _ in requirement_categories(context)]
+
+    css = ["Values", "Layout", "Interactions"]
+    assert categories(["css.properties.display.flow-root"], []) == css
+    assert categories(["api.AudioListener"], []) != css
+    assert (
+        categories(
+            [],
+            [
+                "https://drafts.csswg.org/css-display-3/#inner-model",
+                "https://www.w3.org/TR/CSS2/visudet.html#root-height",
+            ],
+        )
+        == css
+    )
+    assert categories([], ["https://drafts.csswg.org/cssom-view/"]) != css
 
 
 @pytest.mark.asyncio

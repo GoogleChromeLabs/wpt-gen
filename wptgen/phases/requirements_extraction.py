@@ -24,6 +24,7 @@ from wptgen.config import Config
 from wptgen.context import slug_for_spec_url
 from wptgen.llm import LLMClient
 from wptgen.models import (
+    CSS_REQUIREMENT_CATEGORIES,
     REQUIREMENT_CATEGORIES,
     WorkflowContext,
     WorkflowError,
@@ -149,6 +150,29 @@ async def run_requirements_extraction(
     return requirements_xml
 
 
+# CSS specs: the CSS Working Group's drafts (not CSSOM, which defines
+# interfaces) and the W3C's CSS recommendations, such as CSS 2.
+_CSS_SPEC_RE = re.compile(
+    r"^https?://(drafts\.csswg\.org/(?!cssom)|www\.w3\.org/TR/css)",
+    re.IGNORECASE,
+)
+
+
+def requirement_categories(context: WorkflowContext) -> list[tuple[str, str]]:
+    """The categories to extract requirements in: CSS ones for a CSS feature.
+
+    A feature is CSS if all its compat data keys are, or, without keys, if all
+    the specs the run read are CSS specs.
+    """
+    keys = context.metadata.compat_features if context.metadata else []
+    if keys:
+        is_css = all(key.startswith("css.") for key in keys)
+    else:
+        urls = list(context.spec_contents or {})
+        is_css = bool(urls) and all(_CSS_SPEC_RE.match(url) for url in urls)
+    return CSS_REQUIREMENT_CATEGORIES if is_css else REQUIREMENT_CATEGORIES
+
+
 async def run_requirements_extraction_categorized(
     context: WorkflowContext,
     config: Config,
@@ -159,8 +183,8 @@ async def run_requirements_extraction_categorized(
 ) -> str | None:
     """Executes the Categorized Requirements Extraction phase.
 
-    Runs parallel LLM requests for each category (Existence, Errors, etc.) to
-    ensure better depth of coverage.
+    Runs parallel LLM requests for each category (Existence, Errors, etc., or
+    the CSS ones for a CSS feature) to ensure better depth of coverage.
 
     Args:
       context: The current workflow context.
@@ -179,6 +203,7 @@ async def run_requirements_extraction_categorized(
     assert context.feature_id is not None
 
     feature_id = context.feature_id
+    categories = requirement_categories(context)
     cache_file = cache_dir / f"{feature_id}__requirements.xml"
 
     requirements_xml = _load_cached_requirements(
@@ -193,7 +218,7 @@ async def run_requirements_extraction_categorized(
         category_prompts = []
         category_system_prompts = []
 
-        for category_name, category_description in REQUIREMENT_CATEGORIES:
+        for category_name, category_description in categories:
             extraction_prompt = jinja_env.get_template(
                 "requirements_extraction_categorized.jinja"
             ).render(
@@ -245,8 +270,8 @@ async def run_requirements_extraction_categorized(
                 ),
             )
 
-        ui.info(f"Launching {len(REQUIREMENT_CATEGORIES)} parallel requests...")
-        total_tasks = len(REQUIREMENT_CATEGORIES)
+        ui.info(f"Launching {len(categories)} parallel requests...")
+        total_tasks = len(categories)
         completed_count = 0
 
         failed: list[str] = []
@@ -279,7 +304,7 @@ async def run_requirements_extraction_categorized(
                 *[
                     wrap_with_progress(cat[0], prompt, sys_prompt)
                     for cat, prompt, sys_prompt in zip(
-                        REQUIREMENT_CATEGORIES,
+                        categories,
                         category_prompts,
                         category_system_prompts,
                         strict=True,
@@ -301,9 +326,7 @@ async def run_requirements_extraction_categorized(
         # ("| defaultValue | 0 |") that several attributes share.
         ids_by_quote: dict[str, str] = {}
 
-        for (name, _), response in zip(
-            REQUIREMENT_CATEGORIES, responses, strict=True
-        ):
+        for (name, _), response in zip(categories, responses, strict=True):
             if not response:
                 continue
 

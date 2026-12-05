@@ -330,6 +330,7 @@ def test_extract_feature_metadata_single_spec() -> None:
         "name": "popover",
         "description": "A popup feature",
         "spec": "https://example.com/spec",
+        "compat_features": ["api.HTMLElement.popover"],
     }
     result = extract_feature_metadata(data)
 
@@ -337,6 +338,7 @@ def test_extract_feature_metadata_single_spec() -> None:
     assert result.name == "popover"
     assert result.description == "A popup feature"
     assert result.specs == ["https://example.com/spec"]
+    assert result.compat_features == ["api.HTMLElement.popover"]
 
 
 def test_extract_feature_metadata_list_spec() -> None:

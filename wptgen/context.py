@@ -215,10 +215,16 @@ def extract_feature_metadata(feature_data: dict[str, Any]) -> FeatureMetadata:
     elif isinstance(spec_info, str):
         specs.append(spec_info)
 
+    compat_features = feature_data.get("compat_features")
     return FeatureMetadata(
         name=str(feature_data.get("name", "Unknown Feature")),
         description=str(feature_data.get("description", "")),
         specs=specs,
+        compat_features=(
+            [str(key) for key in compat_features]
+            if isinstance(compat_features, list)
+            else []
+        ),
     )
 
 
