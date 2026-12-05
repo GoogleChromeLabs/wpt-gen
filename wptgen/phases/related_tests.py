@@ -17,8 +17,9 @@
 The web-features manifest only finds tests mapped to the feature. Others test
 it too: tests mapped to a broader feature, or left unmapped. One model call
 picks search terms from the requirements, `git grep` finds the test files that
-use them, and a second call judges which of those test a requirement. The
-audit then reads the confirmed tests beside the mapped ones.
+use them, those that link to a spec section the run read first, and a second
+call judges which of those test a requirement. The audit then reads the
+confirmed tests beside the mapped ones.
 """
 
 import asyncio
@@ -28,6 +29,7 @@ import subprocess
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
 from jinja2 import Environment
@@ -62,6 +64,11 @@ _NOT_TEST_RE = re.compile(
     r"(^|/)(resources|support|reference|tools|docs)/|-ref\.|-notref\."
 )
 _TERM_RE = re.compile(r"(?s)<term>(.*?)</term>")
+_LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
+_HELP_REL_RE = re.compile(r"""\brel\s*=\s*["']?help\b""", re.IGNORECASE)
+_HREF_FRAGMENT_RE = re.compile(
+    r"""\bhref\s*=\s*["']?[^"'#\s>]*#([^"'\s>]+)""", re.IGNORECASE
+)
 _RELATED_RE = re.compile(
     r'(?s)<related_test\s+path="([^"]+)"\s*>(.*?)</related_test>'
 )
@@ -129,6 +136,28 @@ def rank_candidates(
         paths,
         key=lambda p: (-len(hits[p]), -sum(hits[p].values()), p),
     )
+
+
+def help_fragments(text: str) -> set[str]:
+    """The fragments of a test's `<link rel="help">` spec links."""
+    fragments = set()
+    for tag in _LINK_TAG_RE.findall(text):
+        if _HELP_REL_RE.search(tag):
+            fragments.update(_HREF_FRAGMENT_RE.findall(tag))
+    return fragments
+
+
+def _spec_sections(context: WorkflowContext) -> set[str]:
+    """The ids of the spec sections the run read, and of the anchors in them."""
+    sections = {
+        urlparse(url).fragment for url in context.spec_contents or {}
+    } | {
+        anchor
+        for anchors in context.spec_anchors.values()
+        for _, anchor in anchors
+    }
+    sections.discard("")
+    return sections
 
 
 def excerpt(text: str, terms: list[str]) -> str:
@@ -262,6 +291,19 @@ async def run_related_test_discovery(
         if Path(path).resolve().is_relative_to(wpt_root)
     }
     ranked = rank_candidates(hits, mapped)
+    # Tests that link to a section the run read come first. CSS tests carry
+    # such links, and a single search term ranks most candidates the same.
+    sections = _spec_sections(context)
+    if sections:
+        linked = {
+            path
+            for path in ranked
+            if help_fragments(
+                (wpt_root / path).read_text(encoding="utf-8", errors="replace")
+            )
+            & sections
+        }
+        ranked.sort(key=lambda path: path not in linked)
     try:
         types = classify_test_files(wpt_root, ranked[: MAX_CANDIDATES * 2])
     except WebFeaturesYmlError as e:

@@ -26,6 +26,7 @@ from wptgen.config import TEMPLATE_DIR, Config
 from wptgen.models import WorkflowContext, WPTContext
 from wptgen.phases.related_tests import (
     excerpt,
+    help_fragments,
     parse_related_tests,
     parse_terms,
     rank_candidates,
@@ -74,6 +75,18 @@ def test_excerpt() -> None:
     )
 
 
+def test_help_fragments() -> None:
+    """Fragments of rel=help links only, in either attribute order."""
+    text = (
+        '<link rel="help" href="https://www.w3.org/TR/CSS21/visuren.html#floats">'
+        "<link href='https://drafts.csswg.org/css2/#root-height' rel=help>"
+        '<link rel="match" href="a-ref.html#x">'
+        '<a href="https://spec/#not-a-link-tag">'
+    )
+
+    assert help_fragments(text) == {"floats", "root-height"}
+
+
 def test_parse_related_tests() -> None:
     """Unknown paths and ids are dropped, and the candidates' order kept."""
     response = (
@@ -102,13 +115,16 @@ async def test_run_related_test_discovery(
     mocker: MockerFixture,
     tmp_path: Path,
 ) -> None:
-    """Tests that use the terms are judged, and the confirmed ones join the
-    audited tests as related tests."""
+    """Tests that use the terms are judged, those linking to the run's spec
+    sections first, and the confirmed ones join the audited tests as related
+    tests."""
     root = tmp_path / "wpt"
     (root / "api").mkdir(parents=True)
     (root / "api/mapped.html").write_text("AudioListener")
     (root / "api/other.html").write_text("<script>context.listener</script>")
-    (root / "api/unrelated.html").write_text("context.listener")
+    (root / "api/unrelated.html").write_text(
+        '<link rel="help" href="https://spec/#sec">context.listener'
+    )
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     subprocess.run(["git", "-C", str(root), "add", "."], check=True)
     mock_config.wpt_path = str(root)
@@ -133,6 +149,7 @@ async def test_run_related_test_discovery(
     context = WorkflowContext(
         feature_id="feat",
         requirements=[{"id": "R1", "description": "The listener exists."}],
+        spec_contents={"https://spec/#sec": "Spec"},
         wpt_context=WPTContext(test_contents={mapped: "AudioListener"}),
     )
 
@@ -146,9 +163,10 @@ async def test_run_related_test_discovery(
 
     assert result == {
         "terms": ["listener"],
+        # A test that links to a section the run read comes first.
         "candidates": [
-            {"path": "api/other.html", "terms": {"listener": 1}},
             {"path": "api/unrelated.html", "terms": {"listener": 1}},
+            {"path": "api/other.html", "terms": {"listener": 1}},
         ],
         "related": [
             {"path": "api/other.html", "covers": ["R1"], "reason": "R."}
