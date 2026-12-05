@@ -15,8 +15,8 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 
 *   **Responsibility:** Adds spec sections that define the feature's behavior beyond the ones it links, so a user doesn't have to find them and pass them with `--spec-urls`. For example, `display: flow-root` links one css-display-3 section, but CSS 2 defines how its block formatting context behaves. Runs between Phase 1 and Phase 2, only with `--expand-specs`.
 *   **Steps:**
-    1. The candidates are the section headings (`h2`–`h4`, without boilerplate such as the index) of the feature's own specs, of up to 5 specs its sections link to, most linked first, and of the specs its mapped tests link to with `<link rel="help">`. The sections already read, and those that contain them, are left out. Each heading notes how many mapped tests link to it.
-    2. One model call (`spec_expansion_system.jinja`, `spec_expansion.jinja`) picks up to 6 sections that define the feature's behavior.
+    1. The candidates are the section headings (`h2`–`h4`, without boilerplate such as the index) of the feature's own specs, of up to 5 specs its sections link to, most linked first, and of the specs its mapped tests link to with `<link rel="help">`. The sections already read, and those that contain them, are left out. Each heading notes its size in characters and how many mapped tests link to it; sections too big to add are left out.
+    2. One model call (`spec_expansion_system.jinja`, `spec_expansion.jinja`) picks up to 6 sections that define the feature's behavior, preferring small, specific ones that fit the size limit.
     3. Each picked section is fetched and sliced like the feature's own, and added to the spec text extraction reads, up to 30,000 characters in all. The added sections are printed.
 *   **LLM Integration:** Uses the `spec_expansion` phase's model.
 
@@ -26,7 +26,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 *   **Inputs:** `WorkflowContext` (containing the spec context), `Config`, `LLMClient`, `UIProvider`, `jinja_env`, and an optional cache directory `Path`.
 *   **Outputs:** A string of XML containing the extracted requirements, which is then attached to `WorkflowContext.requirements_xml`. The same requirements are kept as structured data in `WorkflowContext.requirements` and `requirements.json`, each with the spec URL its quote was found in and the spec `anchors` it falls under: those inside the quote, or else the nearest definition or heading id before it.
 *   **LLM Integration:** Uses the LLM extensively to process the raw HTML/text of the spec and transform normative statements into isolated, testable requirements. It utilizes three different versions of prompts depending on configuration flags:
-    *   **Categorized (Default):** Extracts requirements in one call per category: Existence, Common Use Cases, Error Scenarios, Invalidation and Integration. A CSS feature, one whose compat data keys are all `css.` keys (or, without keys, whose specs are all CSS specs), uses Values, Layout and Interactions instead.
+    *   **Categorized (Default):** Extracts requirements in one call per category: Existence, Common Use Cases, Error Scenarios, Invalidation and Integration. A CSS feature, one whose compat data keys are all `css.` keys (or, without keys, whose specs are all CSS specs), uses Values and Layout instead.
         *   **System Prompt:** `requirements_extraction_categorized_system.jinja`
         *   **User Prompt:** `requirements_extraction_categorized.jinja`
     *   **Iterative (via `--detailed-requirements` flag):** Iterates through the specification chunk by chunk for very large and complex specs.
@@ -37,7 +37,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
         *   **User Prompt:** `requirements_extraction.jinja`
     *   A request that still fails after the LLM client's retries fails the phase; a failed category is never treated as one with no requirements.
     *   The feature description only sets the scope: the prompts say to follow the spec where they disagree. In categorized extraction, the first category's call also reports claims in the description that the spec contradicts, each with the spec text that contradicts it. A claim is kept only if that text is found in the spec; it's printed as a warning and saved as `description_conflicts` in `requirements.json`.
-    *   Categories are extracted in separate calls, so the same rule can come back under two of them. A requirement whose spec quote repeats an earlier one is dropped, with a message naming the one it repeats.
+    *   Categories are extracted in separate calls, so the same rule can come back under two of them. A requirement whose spec quote repeats an earlier one, or contains or is contained in one from another category that is at most twice as long, is dropped, with a message naming the one it repeats.
 
 ## Related Tests (`related_tests.py`, with `--find-related-tests`)
 

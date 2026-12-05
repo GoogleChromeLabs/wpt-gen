@@ -22,7 +22,7 @@ from pathlib import Path
 from jinja2 import Environment
 
 from wptgen.config import Config
-from wptgen.context import slug_for_spec_url
+from wptgen.context import slug_for_spec_url, squash_spec_text
 from wptgen.llm import LLMClient
 from wptgen.models import (
     CSS_REQUIREMENT_CATEGORIES,
@@ -353,8 +353,13 @@ async def run_requirements_extraction_categorized(
         # Categories are extracted separately, so the same rule can come back
         # under two of them. A repeated spec quote marks a repeat, unless the
         # quote is too short to tell rules apart, such as a table row
-        # ("| defaultValue | 0 |") that several attributes share.
+        # ("| defaultValue | 0 |") that several attributes share. So does a
+        # quote that contains, or is contained in, one from another category,
+        # if it's at least half as long: a short quote inside a much longer
+        # one, such as one step of an algorithm quoted whole, is a rule of
+        # its own.
         ids_by_quote: dict[str, str] = {}
+        earlier: list[tuple[str, str, str]] = []
 
         context.description_conflicts = description_conflicts(
             responses[0] or "", context
@@ -399,8 +404,27 @@ async def run_requirements_extraction_categorized(
                         f"{ids_by_quote[quote]} (same spec quote)."
                     )
                     continue
+                key = squash_spec_text(quote)
+                overlap = next(
+                    (
+                        req_id
+                        for other, category, req_id in earlier
+                        if category != name
+                        and (key in other or other in key)
+                        and 2 * min(len(key), len(other))
+                        >= max(len(key), len(other))
+                    ),
+                    None,
+                )
+                if key and overlap:
+                    ui.info(
+                        f"Dropped a requirement from {name} that repeats "
+                        f"{overlap} (overlapping spec quote)."
+                    )
+                    continue
                 if quote:
                     ids_by_quote[quote] = f"R{requirement_counter}"
+                    earlier.append((key, name, f"R{requirement_counter}"))
                 # Re-index requirements as they come out
                 re_indexed = re.sub(
                     r'(<requirement[^>]*?)id="[^"]+"',

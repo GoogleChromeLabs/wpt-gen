@@ -31,6 +31,7 @@ from urllib.parse import urldefrag, urljoin
 from xml.sax.saxutils import escape
 
 from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString
 from jinja2 import Environment
 
 from wptgen.config import Config
@@ -79,17 +80,36 @@ def document_links(base_url: str, section_html: str) -> list[str]:
     return documents
 
 
-def section_headings(raw_html: str) -> list[tuple[str, str]]:
-    """The (id, title) of each section heading in a spec, without
-    boilerplate."""
+def section_headings(raw_html: str) -> list[tuple[str, str, int]]:
+    """The (id, title, size) of each section heading in a spec, without
+    boilerplate. The size is the characters of text up to the next heading at
+    the same level or above."""
     soup = BeautifulSoup(raw_html, "lxml")
     _name_headings(soup)
+    for element in soup(["head", "nav", "script", "style"]):
+        element.extract()
+    marks: list[tuple[int, int, Tag]] = []
+    offset = 0
+    for node in soup.descendants:
+        if isinstance(node, NavigableString):
+            offset += len(node.strip())
+        elif isinstance(node, Tag) and node.name in _HEADING_TAGS:
+            marks.append((offset, int(node.name[1]), node))
     headings = []
-    for heading in soup.find_all(_HEADING_TAGS[1:4]):
+    for index, (start, level, heading) in enumerate(marks):
         anchor = heading.get("id")
-        if isinstance(anchor, str) and not _BOILERPLATE_RE.match(anchor):
-            title = " ".join(heading.get_text(" ", strip=True).split())
-            headings.append((anchor, title.removesuffix(" ¶").strip()))
+        if (
+            not 2 <= level <= 4
+            or not isinstance(anchor, str)
+            or _BOILERPLATE_RE.match(anchor)
+        ):
+            continue
+        end = next(
+            (mark for mark, other, _ in marks[index + 1 :] if other <= level),
+            offset,
+        )
+        title = " ".join(heading.get_text(" ", strip=True).split())
+        headings.append((anchor, title.removesuffix(" ¶").strip(), end - start))
     return headings
 
 
@@ -129,17 +149,17 @@ def parse_sections(response: str, candidates: list[str]) -> list[str]:
 
 
 def _documents_xml(
-    documents: list[tuple[str, list[tuple[str, str]]]],
+    documents: list[tuple[str, list[tuple[str, str, int]]]],
     tested: Counter[str],
 ) -> str:
     blocks = []
     for url, headings in documents:
         rows = [f'<document url="{escape(url)}">']
-        for anchor, title in headings:
+        for anchor, title, chars in headings:
             count = tested[f"{url}#{anchor}"]
             attribute = f' tests="{count}"' if count else ""
             rows.append(
-                f'  <section id="{escape(anchor)}"{attribute}>'
+                f'  <section id="{escape(anchor)}" chars="{chars}"{attribute}>'
                 f"{escape(title)}</section>"
             )
         rows.append("</document>")
@@ -195,16 +215,17 @@ async def run_spec_expansion(
     for url in [*own, *others[:MAX_LINKED_DOCUMENTS]]:
         raw_html = await asyncio.to_thread(fetch_raw_html, url)
         if raw_html:
+            # Sections read, or too big to add, aren't candidates.
             headings = [
-                (anchor, title)
-                for anchor, title in section_headings(raw_html)
-                if f"{url}#{anchor}" not in read
+                (anchor, title, chars)
+                for anchor, title, chars in section_headings(raw_html)
+                if f"{url}#{anchor}" not in read and chars <= MAX_ADDED_CHARS
             ]
             documents.append((url, headings))
     candidates = [
         f"{url}#{anchor}"
         for url, headings in documents
-        for anchor, _ in headings
+        for anchor, _, _ in headings
     ]
     if not candidates:
         return []
@@ -221,7 +242,7 @@ async def run_spec_expansion(
     )
     system_prompt = jinja_env.get_template(
         "spec_expansion_system.jinja"
-    ).render(max_sections=MAX_SECTIONS)
+    ).render(max_sections=MAX_SECTIONS, max_chars=MAX_ADDED_CHARS)
     await confirm_prompts(
         [(prompt, "Spec Expansion")],
         "Spec Expansion",

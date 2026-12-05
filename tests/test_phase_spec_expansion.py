@@ -38,7 +38,8 @@ PAGES = {
     ),
     CSS2: (
         '<h3>8.3.1 <a name="margins">Collapsing margins</a></h3>'
-        '<h3 id="floats">9.5 Floats</h3>'
+        '<h3 id="floats">9.5 Floats</h3><p>Floats.</p>'
+        f'<h3 id="huge">9.6 Huge</h3><p>{"x" * MAX_ADDED_CHARS}</p>'
     ),
 }
 
@@ -47,9 +48,10 @@ PAGES = {
 async def test_run_spec_expansion(
     mock_config: Config, mock_ui: MagicMock, mocker: MockerFixture
 ) -> None:
-    """The model picks from the headings of the linked specs, without the
-    feature's own section, the sections containing it or boilerplate, and the
-    picked sections are added up to the size limit."""
+    """The model picks from the headings of the linked specs, with their
+    sizes, without the feature's own section, the sections containing it,
+    boilerplate or sections too big to add, and the picked sections are added
+    up to the size limit."""
     mocker.patch(
         "wptgen.phases.spec_expansion.fetch_raw_html", side_effect=PAGES.get
     )
@@ -96,8 +98,12 @@ async def test_run_spec_expansion(
     assert list(context.spec_contents) == [f"{OWN}#inner", *added]
     assert context.spec_anchors[f"{OWN}#legacy"] == [(0, "legacy")]
     prompt = generate.call_args.args[0]
-    assert '<section id="legacy">2.6 Legacy</section>' in prompt
-    assert '<section id="margins">8.3.1 Collapsing margins</section>' in prompt
-    assert '<section id="floats" tests="1">9.5 Floats</section>' in prompt
-    for excluded in ('id="inner"', 'id="model"', 'id="index"'):
+    assert '<section id="legacy" chars="10">2.6 Legacy</section>' in prompt
+    assert (
+        '<section id="margins" chars="23">8.3.1 Collapsing margins</section>'
+    ) in prompt
+    assert '<section id="floats" chars="17" tests="1">9.5 Floats</section>' in (
+        prompt
+    )
+    for excluded in ('id="inner"', 'id="model"', 'id="index"', 'id="huge"'):
         assert excluded not in prompt

@@ -91,13 +91,9 @@ CSS_REQUIREMENT_CATEGORIES = [
     (
         "Layout",
         "Rules defining the boxes the feature generates and how they are laid "
-        "out: formatting contexts, sizing, positioning, margins and floats.",
-    ),
-    (
-        "Interactions",
-        "Rules defining how the feature combines with other properties, "
-        "elements and layout modes, such as when the element is a flex or "
-        "grid item, absolutely positioned or replaced, if any.",
+        "out: formatting contexts, sizing, positioning, margins and floats, "
+        "including when the element is a flex or grid item, absolutely "
+        "positioned or replaced.",
     ),
 ]
 

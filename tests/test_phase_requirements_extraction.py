@@ -362,7 +362,7 @@ def test_requirement_categories() -> None:
         )
         return [name for name, _ in requirement_categories(context)]
 
-    css = ["Values", "Layout", "Interactions"]
+    css = ["Values", "Layout"]
     assert categories(["css.properties.display.flow-root"], []) == css
     assert categories(["api.AudioListener"], []) != css
     assert (
@@ -484,6 +484,66 @@ async def test_run_requirements_extraction_categorized_drops_repeats(
     mock_ui.info.assert_any_call(
         "Dropped a requirement from Invalidation that repeats R2 (same spec "
         "quote)."
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_requirements_extraction_categorized_drops_overlaps(
+    mock_config: Config,
+    mock_ui: MagicMock,
+    mock_llm: MagicMock,
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    """A quote that contains, or is contained in, one from another category
+    marks a repeat; within one category, or inside a quote more than twice
+    its length, it doesn't."""
+    rule = "If the outer display type is omitted, it defaults to block"
+    longer = f"{rule}, except for ruby, which defaults to inline."
+    context = WorkflowContext(
+        feature_id="feat",
+        metadata=FeatureMetadata("Feat", "", ["http://spec"]),
+        spec_contents={"http://spec": "Spec"},
+    )
+    jinja_env = MagicMock()
+    jinja_env.get_template.return_value.render.return_value = "Mock Template"
+
+    def requirement(category: str, description: str, quote: str) -> str:
+        return (
+            f'<requirement id="R1"><category>{category}</category>'
+            f"<description>{description}</description>"
+            f"<spec_quote>{quote}</spec_quote></requirement>"
+        )
+
+    mocker.patch(
+        "wptgen.phases.requirements_extraction.generate_safe",
+        side_effect=[
+            "<requirements_list>"
+            + requirement("Existence", "D1", longer)
+            + requirement("Existence", "D2", f"{rule}.")
+            + "</requirements_list>",
+            "<requirements_list>"
+            + requirement("Common Use Cases", "D3", rule)
+            + "</requirements_list>",
+            "<requirements_list>"
+            + requirement(
+                "Error Scenarios", "D4", f"{longer} {longer} {longer}"
+            )
+            + "</requirements_list>",
+            *["<requirements_list></requirements_list>"] * 2,
+        ],
+    )
+    res = await run_requirements_extraction_categorized(
+        context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
+    )
+
+    assert res is not None
+    assert "D2" in res
+    assert "D3" not in res
+    assert "D4" in res
+    mock_ui.info.assert_any_call(
+        "Dropped a requirement from Common Use Cases that repeats R1 "
+        "(overlapping spec quote)."
     )
 
 
