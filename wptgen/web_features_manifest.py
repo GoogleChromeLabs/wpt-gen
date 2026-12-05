@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -35,6 +36,9 @@ BUILD_TIMEOUT_SECONDS = 1800
 GIT_TIMEOUT_SECONDS = 120
 KEEP_CACHED_MANIFESTS = 5
 ERROR_OUTPUT_LINES = 40
+# `./wpt`, run with wpt-gen's own Python. WPT rebuilds its virtualenv, and
+# removes the browsers downloaded into it, when the Python changes.
+WPT_COMMAND = [sys.executable, "wpt"]
 
 # URL suffixes of tests generated from a .js file (".any." is handled apart).
 _JS_SOURCE_URL_SUFFIXES = (".window.html", ".worker.html", ".extension.html")
@@ -233,7 +237,7 @@ def _build_manifest(wpt_root: Path, dest: Path) -> None:
         )
     try:
         result = subprocess.run(
-            ["./wpt", "web-features-manifest", "-p", str(dest)],
+            [*WPT_COMMAND, "web-features-manifest", "-p", str(dest)],
             cwd=str(wpt_root),
             capture_output=True,
             text=True,
