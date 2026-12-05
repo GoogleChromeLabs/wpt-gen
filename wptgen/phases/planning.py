@@ -35,6 +35,10 @@ from wptgen.phases.suggestions import MAX_RELATED_TESTS, to_suggestion_xml
 from wptgen.phases.utils import confirm_prompts, generate_safe
 from wptgen.ui import UIProvider
 from wptgen.utils import extract_xml_tag
+from wptgen.web_features_manifest import (
+    WebFeaturesManifestError,
+    features_for_paths,
+)
 
 # Entries of the target directory listed for the planner.
 MAX_LISTING_ENTRIES = 200
@@ -64,6 +68,19 @@ def _directory_listing(wpt_root: Path, directory: str | None) -> str | None:
     return "\n".join(names)
 
 
+def _mapped_features(
+    context: WorkflowContext, paths: list[str]
+) -> dict[str, list[str]]:
+    """The features each test is mapped to; empty if the web-features
+    manifest can't be read."""
+    if not context.web_features_manifest or not paths:
+        return {}
+    try:
+        return features_for_paths(context.web_features_manifest.path, paths)
+    except WebFeaturesManifestError:
+        return {}
+
+
 def _existing_tests(
     context: WorkflowContext, wpt_root: Path | None
 ) -> list[dict[str, Any]]:
@@ -86,13 +103,16 @@ def _existing_tests(
             tests.append(related["path"])
     if wpt_root is not None:
         tests = [test for test in tests if (wpt_root / test).is_file()]
+    tests = tests[:MAX_EXISTING_TESTS]
+    mapped_to = _mapped_features(context, tests)
     return [
         {
             "path": escape(test),
+            "mapped_to": escape(", ".join(mapped_to.get(test, []))),
             "covers": covers.get(test, []),
             "checks": checks.get(test),
         }
-        for test in tests[:MAX_EXISTING_TESTS]
+        for test in tests
     ]
 
 
@@ -184,7 +204,8 @@ async def run_test_planning(
     """Groups the test suggestions into plan entries, one per test file.
 
     A single suggestion needs no model call: it is its own entry. An entry
-    `extends` an existing test if its file is already in the checkout.
+    `extends` an existing test if its file is already in the checkout, and
+    records the features that test is `mapped_to`.
     """
     suggestions = context.test_suggestions
     requirement_ids = [s["requirement_id"] for s in suggestions]
@@ -255,6 +276,12 @@ async def run_test_planning(
         entry["extends"] = bool(
             entry["file"] and wpt_root and (wpt_root / entry["file"]).is_file()
         )
+    mapped_to = _mapped_features(
+        context, [e["file"] for e in plan["entries"] if e["extends"]]
+    )
+    for entry in plan["entries"]:
+        if entry["extends"]:
+            entry["mapped_to"] = mapped_to.get(entry["file"], [])
     return plan
 
 

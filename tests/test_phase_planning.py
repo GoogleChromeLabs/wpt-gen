@@ -14,6 +14,7 @@
 
 """Tests for test planning."""
 
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -35,6 +36,7 @@ from wptgen.phases.planning import (
     plan_matches,
     run_test_planning,
 )
+from wptgen.web_features_manifest import ResolvedManifest, WPTCheckout
 
 
 def _suggestion(req_id: str, **extra: Any) -> dict[str, Any]:
@@ -119,12 +121,16 @@ async def test_run_test_planning(
     tmp_path: Path,
 ) -> None:
     """The planner sees the suggestions, the target directory, the tests
-    the audit found covering other requirements and the related tests, and
-    runs on the planning phase's model. An entry whose file exists extends
-    it."""
+    the audit found covering other requirements and the related tests, with
+    their features, and runs on the planning phase's model. An entry whose
+    file exists extends it."""
     (tmp_path / "api").mkdir()
     (tmp_path / "api" / "basic.html").write_text("")
     (tmp_path / "api" / "ctor.html").write_text("")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps({"version": 1, "data": {"other": ["/api/basic.html"]}})
+    )
     mock_config.wpt_path = str(tmp_path)
     mocker.patch(
         "wptgen.phases.planning.confirm_prompts", new_callable=AsyncMock
@@ -155,6 +161,11 @@ async def test_run_test_planning(
             ]
         },
         test_suggestions=[_suggestion("R1"), _suggestion("R2")],
+        web_features_manifest=ResolvedManifest(
+            path=str(manifest),
+            created_at="2026-12-05T00:00:00+00:00",
+            checkout=WPTCheckout(root=str(tmp_path), head="abc", dirty=False),
+        ),
     )
 
     plan = await run_test_planning(
@@ -177,12 +188,14 @@ async def test_run_test_planning(
             "covers": ["R2"],
             "approach": "",
             "extends": True,
+            "mapped_to": ["other"],
         },
     ]
     prompt = generate.call_args.args[0]
     assert '<directory_listing path="api">\nbasic.html\n' in prompt
     assert (
         '<existing_test path="api/basic.html">\n'
+        "    <mapped_to>other</mapped_to>\n"
         "    <covers>R0: R0 behavior</covers>\n"
         "  </existing_test>\n"
         '  <existing_test path="api/ctor.html">\n'

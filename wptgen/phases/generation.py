@@ -15,6 +15,7 @@
 """Phase 4: Generation - Interactive test selection and agentic generation."""
 
 from pathlib import Path
+from typing import Any
 
 from jinja2 import Environment
 from rich.rule import Rule
@@ -102,7 +103,8 @@ async def run_test_generation(
     }
     spec_urls = context.metadata.specs or []
     approved_suggestions_xml = []
-    for i, entry in enumerate(context.test_plan["entries"]):
+    entries = context.test_plan["entries"]
+    for i, entry in enumerate(entries):
         lines = [
             ": ".join([req_id, suggestions_by_id[req_id]["description"]])
             for req_id in entry["covers"]
@@ -110,15 +112,45 @@ async def run_test_generation(
         if entry["approach"]:
             lines.append(entry["approach"])
         title = entry["file"] or "New test file"
+        other_features = [
+            feature
+            for feature in entry.get("mapped_to", [])
+            if feature != context.feature_id
+        ]
         if entry.get("extends"):
             title = f"Extend {title}"
+            if other_features:
+                lines.append(
+                    f"⚠ This test is mapped to {', '.join(other_features)}. "
+                    "WPT maps whole files, so extending it would count its "
+                    f"other subtests toward {context.feature_id}, and failures "
+                    "in the new ones against "
+                    f"{', '.join(other_features)}."
+                )
         ui.report_test_suggestion(i + 1, title, "\n".join(lines), None)
-        if config.yes_tests or ui.confirm("Generate this test?"):
-            approved_suggestions_xml.append(
-                plan_entry_xml(
-                    entry, suggestions_by_id, context.feature_id, spec_urls
+        if entry.get("extends") and other_features:
+            choice = (
+                "new"
+                if config.yes_tests
+                else ui.prompt(
+                    "Write a new test file, extend this one, or skip?",
+                    default="new",
+                    choices=["new", "extend", "skip"],
                 )
             )
+            if choice == "skip":
+                continue
+            if choice == "new":
+                ui.info(f"Writing a new test file instead of {entry['file']}.")
+                entry = _as_new_file(entry, context.feature_id)
+                entries[i] = entry
+        elif not (config.yes_tests or ui.confirm("Generate this test?")):
+            continue
+        approved_suggestions_xml.append(
+            plan_entry_xml(
+                entry, suggestions_by_id, context.feature_id, spec_urls
+            )
+        )
 
     if not approved_suggestions_xml:
         ui.warning("No tests selected. Exiting.")
@@ -127,6 +159,23 @@ async def run_test_generation(
     return await _generate_adk_loop(
         approved_suggestions_xml, context, config, ui, jinja_env
     )
+
+
+def _as_new_file(
+    entry: dict[str, Any], feature_id: str | None
+) -> dict[str, Any]:
+    """A plan entry that writes a new test file in place of extending
+    `entry`'s, following that test."""
+    approach = (
+        f"{entry['approach']} Write a new test file for `{feature_id}` "
+        f"alone, following {entry['file']}, instead of extending it."
+    ).strip()
+    return {
+        "file": "",
+        "covers": entry["covers"],
+        "approach": approach,
+        "extends": False,
+    }
 
 
 async def run_single_test_generation(

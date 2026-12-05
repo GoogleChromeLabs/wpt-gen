@@ -10,6 +10,9 @@ Plan the tests for the web feature `{{ feature_id }}`{% if feature_name %} ({{ f
 <existing_tests>
 {%- for test in existing_tests %}
   <existing_test path="{{ test.path }}">
+{%- if test.mapped_to %}
+    <mapped_to>{{ test.mapped_to }}</mapped_to>
+{%- endif %}
 {%- for covered in test.covers %}
     <covers>{{ covered }}</covers>
 {%- endfor %}
