@@ -46,6 +46,9 @@ MAX_LISTING_ENTRIES = 200
 MAX_EXISTING_TESTS = 20
 
 _ENTRY_RE = re.compile(r"(?s)<entry>(.*?)</entry>")
+_ALSO_CHECKS_RE = re.compile(
+    r'(?s)<also_checks\s+feature="([^"]+)"\s*>(.*?)</also_checks>'
+)
 _SKIPPED_RE = re.compile(
     r'(?s)<requirement\s+id="([^"]+)"\s*>(.*?)</requirement>'
 )
@@ -156,15 +159,23 @@ def parse_test_plan(
             if req_id and take(req_id)
         ]
         if covers:
-            entries.append(
+            entry: dict[str, Any] = {
+                "file": html.unescape(extract_xml_tag(block, "file") or ""),
+                "covers": covers,
+                "approach": html.unescape(
+                    extract_xml_tag(block, "approach") or ""
+                ),
+            }
+            also_checks = [
                 {
-                    "file": html.unescape(extract_xml_tag(block, "file") or ""),
-                    "covers": covers,
-                    "approach": html.unescape(
-                        extract_xml_tag(block, "approach") or ""
-                    ),
+                    "feature": html.unescape(feature).strip(),
+                    "reason": html.unescape(reason).strip(),
                 }
-            )
+                for feature, reason in _ALSO_CHECKS_RE.findall(block)
+            ]
+            if also_checks:
+                entry["also_checks"] = also_checks
+            entries.append(entry)
     skipped = [
         {"requirement_id": req_id, "reason": html.unescape(reason.strip())}
         for req_id, reason in _SKIPPED_RE.findall(
@@ -273,6 +284,13 @@ async def run_test_planning(
     for problem in problems:
         ui.warning(problem)
     for entry in plan["entries"]:
+        also_checks = [
+            check
+            for check in entry.pop("also_checks", [])
+            if check["feature"] != context.feature_id
+        ]
+        if also_checks:
+            entry["also_checks"] = also_checks
         entry["extends"] = bool(
             entry["file"] and wpt_root and (wpt_root / entry["file"]).is_file()
         )
@@ -307,6 +325,10 @@ def plan_entry_xml(
         ("extends", "true" if entry.get("extends") else None),
         ("approach", entry.get("approach")),
         ("feature_id", feature_id),
+        *[
+            ("also_checks", f"{check['feature']}: {check['reason']}")
+            for check in entry.get("also_checks", [])
+        ],
         *[("related_test", test) for test in related[:MAX_RELATED_TESTS]],
         ("target_directory", target_directory),
     ]

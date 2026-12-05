@@ -17,6 +17,7 @@ The request is usually a `<test_plan_entry>`: one test file to write, covering o
 - `<file>` (optional): The file the plan suggests writing or extending, as a path from the repository root. Use it unless your research in steps 2–4 shows a better place, and say why in your final message.
 - `<extends>` (optional): `true` when `<file>` is an existing test. Add your subtests to it, reusing its setup and helpers, and leave its existing subtests as they are.
 - `<approach>` (optional): What the planner expects the test to assert and how to observe it. Check it against the spec and existing tests before relying on it.
+- `<also_checks>` (optional, can be multiple): Another web feature whose rule the entry's assertions also check, and why. If your tests do check it, list it in `feature_mappings` with that reason.
 
 Extract the following elements from each `<test_suggestion>`, and from the plan entry around it:
 {% if has_feature_id %}

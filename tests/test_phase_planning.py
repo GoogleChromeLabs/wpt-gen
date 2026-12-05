@@ -55,10 +55,13 @@ def _suggestion(req_id: str, **extra: Any) -> dict[str, Any]:
 
 def test_parse_test_plan_places_every_requirement_once() -> None:
     """Unknown and repeated ids are dropped, left-out ones get their own
-    entry, and each fix is reported."""
+    entry, and each fix is reported. Other features an entry checks are
+    kept."""
     response = (
         "<test_plan><entry><file>api/a.html</file><covers>R1, R2 R9</covers>"
-        "<approach>Check &lt;both&gt;.</approach></entry>"
+        "<approach>Check &lt;both&gt;.</approach>"
+        '<also_checks feature="float-clear">Clear &amp; floats.</also_checks>'
+        "</entry>"
         "<entry><file>api/b.html</file><covers>R2</covers></entry>"
         '<skipped><requirement id="R3">Unobservable.</requirement></skipped>'
         "</test_plan>"
@@ -72,6 +75,9 @@ def test_parse_test_plan_places_every_requirement_once() -> None:
                 "file": "api/a.html",
                 "covers": ["R1", "R2"],
                 "approach": "Check <both>.",
+                "also_checks": [
+                    {"feature": "float-clear", "reason": "Clear & floats."}
+                ],
             },
             {"file": "", "covers": ["R4"], "approach": ""},
         ],
@@ -215,7 +221,12 @@ def test_plan_entry_xml() -> None:
         "R1": _suggestion("R1", related_tests=["api/x.html"]),
         "R2": _suggestion("R2", related_tests=["api/x.html", "api/y.html"]),
     }
-    entry = {"file": "api/a.html", "covers": ["R1", "R2"], "approach": "A"}
+    entry = {
+        "file": "api/a.html",
+        "covers": ["R1", "R2"],
+        "approach": "A",
+        "also_checks": [{"feature": "other", "reason": "Why."}],
+    }
 
     xml = plan_entry_xml(entry, suggestions, "feat", ["https://spec/"])
 
@@ -224,6 +235,7 @@ def test_plan_entry_xml() -> None:
         "  <file>api/a.html</file>\n"
         "  <approach>A</approach>\n"
         "  <feature_id>feat</feature_id>\n"
+        "  <also_checks>other: Why.</also_checks>\n"
         "  <related_test>api/x.html</related_test>\n"
         "  <related_test>api/y.html</related_test>\n"
         "  <target_directory>api</target_directory>\n"

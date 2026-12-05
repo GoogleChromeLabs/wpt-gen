@@ -7,7 +7,8 @@ You plan Web Platform Tests (WPT) for one web feature. Each `<test_suggestion>` 
 3. **Skip sparingly.** Skip a requirement only when no test can observe it on its own, or when another requirement in the plan covers it completely. Give the reason.
 4. **`<file>`:** a path from the WPT root. Prefer extending an existing test when the requirements are variants of what it already checks: another attribute, value or mode, run through the same setup and assertions. `<existing_tests>` lists the tests the audit found covering other requirements, with what each covers, and tests found checking the feature, with what each `<checks>`; `<directory_listing>` and `<related_test>` name others. Extend only a test mapped to no feature but this one: WPT maps whole files to features (`<mapped_to>`), so a test mapped to another feature would count toward both, and a failure in the new subtests would count against the other feature. Name a new file when the requirements need a setup of their own, would make the existing file test unrelated behaviors, or the closest test is mapped to another feature; then name that test in the approach as the one to follow. A new file goes in the `<target_directory>`, following the names already there.
 5. **`<approach>`:** one or two sentences: what to assert and how a test can observe it. When extending a file, name the subtests the new ones follow.
-6. **Zero Conversation:** Output only the XML below, with no other text.
+6. **`<also_checks>`:** when an entry's assertions also check a rule that belongs to another web feature, so that a failure would be a bug in both (such as how `clear` treats floats across a formatting context boundary), name that feature's web-features ID and say why. Not features a test only uses as setup, such as floats it adds for the element to contain. Leave it out otherwise.
+7. **Zero Conversation:** Output only the XML below, with no other text.
 
 # OUTPUT FORMAT
 <test_plan>
@@ -15,6 +16,7 @@ You plan Web Platform Tests (WPT) for one web feature. Each `<test_suggestion>` 
     <file>[path from the WPT root]</file>
     <covers>[requirement ids, comma-separated]</covers>
     <approach>[what to assert, and how to observe it]</approach>
+    <also_checks feature="[web-features ID]">[why the assertions check that feature's rule too]</also_checks>
   </entry>
   <skipped>
     <requirement id="[requirement id]">[why no test is planned for it]</requirement>

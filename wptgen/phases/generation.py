@@ -111,6 +111,14 @@ async def run_test_generation(
         ]
         if entry["approach"]:
             lines.append(entry["approach"])
+        if entry.get("also_checks"):
+            features = [check["feature"] for check in entry["also_checks"]]
+            lines.append(
+                f"⚠ This test also checks rules of {', '.join(features)}: "
+                + " ".join(check["reason"] for check in entry["also_checks"])
+                + " Suggested mapping: "
+                f"[{', '.join([context.feature_id or '', *features])}]."
+            )
         title = entry["file"] or "New test file"
         other_features = [
             feature

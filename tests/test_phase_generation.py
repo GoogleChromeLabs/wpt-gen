@@ -177,7 +177,8 @@ async def test_run_test_generation_approves_plan_entries(
     mocker: MockerFixture,
 ) -> None:
     """Suggestions are planned into files, each approved and written as one
-    entry, and a plan that still fits the suggestions is reused."""
+    entry, with a warning for other features it checks, and a plan that
+    still fits the suggestions is reused."""
     second = dict(SUGGESTION, requirement_id="R3", description="Also throws")
     context = WorkflowContext(
         feature_id="feat",
@@ -188,7 +189,12 @@ async def test_run_test_generation_approves_plan_entries(
     )
     plan = {
         "entries": [
-            {"file": "api/a.html", "covers": ["R1", "R3"], "approach": ""}
+            {
+                "file": "api/a.html",
+                "covers": ["R1", "R3"],
+                "approach": "",
+                "also_checks": [{"feature": "other", "reason": "Why."}],
+            }
         ],
         "skipped": [],
     }
@@ -208,6 +214,10 @@ async def test_run_test_generation_approves_plan_entries(
 
     planner.assert_awaited_once()
     mock_ui.confirm.assert_called_once()
+    assert (
+        "⚠ This test also checks rules of other: Why. Suggested mapping: "
+        "[feat, other]."
+    ) in mock_ui.report_test_suggestion.call_args[0][2]
     approved = mock_adk.call_args.args[0]
     assert len(approved) == 1
     assert "<file>api/a.html</file>" in approved[0]
