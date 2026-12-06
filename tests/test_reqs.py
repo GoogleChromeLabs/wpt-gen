@@ -194,7 +194,8 @@ async def test_run_requirements_extraction_categorized_fails(
 
     mocker.patch("wptgen.phases.requirements_extraction.confirm_prompts")
     mocker.patch(
-        "wptgen.phases.requirements_extraction.generate_safe", return_value=None
+        "wptgen.phases.requirements_extraction.generate_safe",
+        return_value="<requirements_list></requirements_list>",
     )
 
     result = await run_requirements_extraction_categorized(
@@ -216,22 +217,12 @@ async def test_run_requirements_extraction_categorized_success_and_save(
     jinja_env.get_template.return_value.render.return_value = "Mock"
 
     mocker.patch("wptgen.phases.requirements_extraction.confirm_prompts")
-    # Mocking standard successful categorizations, one with markdown
-    # formatting that we want to trigger
+    # A response wrapped in markdown formatting
     mocker.patch(
         "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=[
-            '```xml\n<requirements_list><requirement id="R1">'
-            "</requirement></requirements_list>\n```",
-            '<requirements_list><requirement id="R2">'
-            "</requirement></requirements_list>",
-            '<requirements_list><requirement id="R3">'
-            "</requirement></requirements_list>",
-            '<requirements_list><requirement id="R4">'
-            "</requirement></requirements_list>",
-            '<requirements_list><requirement id="R5">'
-            "</requirement></requirements_list>",
-        ],
+        return_value='```xml\n<requirements_list><requirement id="R1">'
+        '</requirement><requirement id="R2"></requirement>'
+        "</requirements_list>\n```",
     )
 
     result = await run_requirements_extraction_categorized(

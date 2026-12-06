@@ -14,6 +14,7 @@
 
 """Tests for the requirements extraction phase."""
 
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -21,7 +22,12 @@ import pytest
 from pytest_mock import MockerFixture
 
 from wptgen.config import Config
-from wptgen.models import FeatureMetadata, WorkflowContext, WorkflowError
+from wptgen.models import (
+    REQUIREMENT_CATEGORIES,
+    FeatureMetadata,
+    WorkflowContext,
+    WorkflowError,
+)
 from wptgen.phases.requirements_extraction import (
     requirement_categories,
     run_requirements_extraction,
@@ -306,49 +312,58 @@ async def test_run_requirements_extraction_categorized(
     tmp_path: Path,
     mocker: MockerFixture,
 ) -> None:
-    """Test categorized requirements extraction with mocked LLM responses."""
+    """One request extracts every category's requirements, numbered in
+    category order, and two requirements sharing a spec quote are both
+    kept."""
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
         spec_contents={"http://spec": "Spec"},
     )
     jinja_env = MagicMock()
-    jinja_env.get_template.return_value.render.return_value = "Mock Template"
+    render = jinja_env.get_template.return_value.render
+    render.return_value = "Mock Template"
 
-    # Mock generate_safe to return a single requirement for each call
-    mocker.patch(
+    def requirement(category: str, description: str) -> str:
+        return (
+            f'<requirement id="R9"><category>{category}</category>'
+            f"<description>{description}</description>"
+            "<spec_quote>Run the animation frame callbacks.</spec_quote>"
+            "</requirement>"
+        )
+
+    generate = mocker.patch(
         "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=[
-            '<requirements_list><requirement id="R1">'
-            "<category>Existence</category><description>D1</description>"
-            "</requirement></requirements_list>",
-            '<requirements_list><requirement id="R1">'
-            "<category>Common Use Cases</category><description>D2</description>"
-            "</requirement></requirements_list>",
-            '<requirements_list><requirement id="R1">'
-            "<category>Error Scenarios</category><description>D3</description>"
-            "</requirement></requirements_list>",
-            '<requirements_list><requirement id="R1">'
-            "<category>Invalidation</category><description>D4</description>"
-            "</requirement></requirements_list>",
-            '<requirements_list><requirement id="R1">'
-            "<category>Integration</category><description>D5</description>"
-            "</requirement></requirements_list>",
-        ],
+        return_value="<requirements_list>"
+        + requirement("Integration", "D3")
+        + requirement("Existence", "D1")
+        + requirement("Error Scenarios", "D2")
+        + requirement("Existence", "D1b")
+        + "</requirements_list>",
     )
     res = await run_requirements_extraction_categorized(
         context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
     )
 
     assert res is not None
-    assert '<requirement id="R1">' in res
-    assert '<requirement id="R2">' in res
-    assert '<requirement id="R3">' in res
-    assert '<requirement id="R4">' in res
-    assert '<requirement id="R5">' in res
-    assert "<category>Existence</category>" in res
-    assert "<category>Integration</category>" in res
-    assert res.count("<requirement id=") == 5
+    generate.assert_called_once()
+    descriptions = re.findall(
+        r'<requirement id="(R\d+)"><category>[^<]+</category>'
+        r"<description>([^<]+)</description>",
+        res,
+    )
+    assert descriptions == [
+        ("R1", "D1"),
+        ("R2", "D1b"),
+        ("R3", "D2"),
+        ("R4", "D3"),
+    ]
+    render.assert_any_call(
+        categories=REQUIREMENT_CATEGORIES,
+        has_mdn=False,
+        has_explainer=False,
+        check_description=True,
+    )
 
 
 def test_requirement_categories() -> None:
@@ -386,32 +401,25 @@ async def test_run_requirements_extraction_categorized_description_conflicts(
     tmp_path: Path,
     mocker: MockerFixture,
 ) -> None:
-    """The first category's call checks the description against the spec,
-    and a conflict is kept only if its quote is in the spec."""
+    """The request checks the description against the spec, and a conflict
+    is kept only if its quote is in the spec."""
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "Margins never collapse.", ["u"]),
         spec_contents={"u": "Sibling margins collapse."},
     )
     jinja_env = MagicMock()
-    render = jinja_env.get_template.return_value.render
-    render.return_value = "Mock Template"
-    empty = (
-        "<requirements_list><rationale>None.</rationale></requirements_list>"
-    )
+    jinja_env.get_template.return_value.render.return_value = "Mock Template"
     mocker.patch(
         "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=[
-            '<requirements_list><requirement id="R1">'
-            "<category>Existence</category><description>D1</description>"
-            "</requirement><description_conflict>"
-            "<claim>Margins never collapse.</claim>"
-            "<spec_quote>Sibling margins collapse.</spec_quote>"
-            "</description_conflict><description_conflict>"
-            "<claim>Never.</claim><spec_quote>Made up.</spec_quote>"
-            "</description_conflict></requirements_list>",
-            *[empty] * 4,
-        ],
+        return_value='<requirements_list><requirement id="R1">'
+        "<category>Existence</category><description>D1</description>"
+        "</requirement><description_conflict>"
+        "<claim>Margins never collapse.</claim>"
+        "<spec_quote>Sibling margins collapse.</spec_quote>"
+        "</description_conflict><description_conflict>"
+        "<claim>Never.</claim><spec_quote>Made up.</spec_quote>"
+        "</description_conflict></requirements_list>",
     )
 
     await run_requirements_extraction_categorized(
@@ -426,180 +434,17 @@ async def test_run_requirements_extraction_categorized_description_conflicts(
         }
     ]
     mock_ui.warning.assert_called_once()
-    checks = [
-        call.kwargs["check_description"]
-        for call in render.call_args_list
-        if "check_description" in call.kwargs
-    ]
-    assert checks == [True, False, False, False, False]
 
 
 @pytest.mark.asyncio
-async def test_run_requirements_extraction_categorized_drops_repeats(
+async def test_run_requirements_extraction_categorized_failed_request(
     mock_config: Config,
     mock_ui: MagicMock,
     mock_llm: MagicMock,
     tmp_path: Path,
     mocker: MockerFixture,
 ) -> None:
-    """A requirement whose spec quote another category already gave is
-    dropped, and the rest are numbered without a gap. Short quotes, such as
-    a table row several attributes share, never mark a repeat."""
-    stop = "A captured stream MUST cease to capture content"
-    context = WorkflowContext(
-        feature_id="feat",
-        metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
-        spec_contents={"http://spec": "Spec"},
-    )
-    jinja_env = MagicMock()
-    jinja_env.get_template.return_value.render.return_value = "Mock Template"
-
-    def requirement(category: str, description: str, quote: str) -> str:
-        return (
-            f'<requirements_list><requirement id="R1"><category>{category}'
-            f"</category><description>{description}</description>"
-            f"<spec_quote>{quote}</spec_quote></requirement>"
-            "</requirements_list>"
-        )
-
-    mocker.patch(
-        "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=[
-            requirement("Existence", "D1", "| `defaultValue` | 0 |"),
-            requirement("Common Use Cases", "D2", f"{stop} immediately."),
-            requirement("Error Scenarios", "D3", "| `defaultValue` | 0 |"),
-            requirement("Invalidation", "D4", f"{stop}\n immediately."),
-            requirement("Integration", "D5", ""),
-        ],
-    )
-    res = await run_requirements_extraction_categorized(
-        context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
-    )
-
-    assert res is not None
-    assert "D4" not in res
-    assert "D3" in res  # same table row as D1, but not a repeat
-    assert res.count("<requirement id=") == 4
-    assert '<requirement id="R4"><category>Integration' in res
-    mock_ui.info.assert_any_call(
-        "Dropped a requirement from Invalidation that repeats R2 (same spec "
-        "quote)."
-    )
-
-
-@pytest.mark.asyncio
-async def test_run_requirements_extraction_categorized_drops_overlaps(
-    mock_config: Config,
-    mock_ui: MagicMock,
-    mock_llm: MagicMock,
-    tmp_path: Path,
-    mocker: MockerFixture,
-) -> None:
-    """A quote that contains, or is contained in, one from another category
-    marks a repeat; within one category, or inside a quote more than twice
-    its length, it doesn't."""
-    rule = "If the outer display type is omitted, it defaults to block"
-    longer = f"{rule}, except for ruby, which defaults to inline."
-    context = WorkflowContext(
-        feature_id="feat",
-        metadata=FeatureMetadata("Feat", "", ["http://spec"]),
-        spec_contents={"http://spec": "Spec"},
-    )
-    jinja_env = MagicMock()
-    jinja_env.get_template.return_value.render.return_value = "Mock Template"
-
-    def requirement(category: str, description: str, quote: str) -> str:
-        return (
-            f'<requirement id="R1"><category>{category}</category>'
-            f"<description>{description}</description>"
-            f"<spec_quote>{quote}</spec_quote></requirement>"
-        )
-
-    mocker.patch(
-        "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=[
-            "<requirements_list>"
-            + requirement("Existence", "D1", longer)
-            + requirement("Existence", "D2", f"{rule}.")
-            + "</requirements_list>",
-            "<requirements_list>"
-            + requirement("Common Use Cases", "D3", rule)
-            + "</requirements_list>",
-            "<requirements_list>"
-            + requirement(
-                "Error Scenarios", "D4", f"{longer} {longer} {longer}"
-            )
-            + "</requirements_list>",
-            *["<requirements_list></requirements_list>"] * 2,
-        ],
-    )
-    res = await run_requirements_extraction_categorized(
-        context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
-    )
-
-    assert res is not None
-    assert "D2" in res
-    assert "D3" not in res
-    assert "D4" in res
-    mock_ui.info.assert_any_call(
-        "Dropped a requirement from Common Use Cases that repeats R1 "
-        "(overlapping spec quote)."
-    )
-
-
-@pytest.mark.asyncio
-async def test_run_requirements_extraction_categorized_partial_empty(
-    mock_config: Config,
-    mock_ui: MagicMock,
-    mock_llm: MagicMock,
-    tmp_path: Path,
-    mocker: MockerFixture,
-) -> None:
-    """Test categorized requirements extraction with some empty responses."""
-    context = WorkflowContext(
-        feature_id="feat-partial",
-        metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
-        spec_contents={"http://spec": "Spec"},
-    )
-    jinja_env = MagicMock()
-    jinja_env.get_template.return_value.render.return_value = "Mock Template"
-
-    # Mock generate_safe to return a mixture of requirements and empty lists
-    mocker.patch(
-        "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=[
-            '<requirements_list><requirement id="R1">'
-            "<category>Existence</category><description>D1</description>"
-            "</requirement></requirements_list>",
-            "<requirements_list></requirements_list>",  # Empty
-            '<requirements_list><requirement id="R1">'
-            "<category>Error Scenarios</category><description>D3</description>"
-            "</requirement></requirements_list>",
-            "<requirements_list></requirements_list>",  # Empty
-            "<requirements_list></requirements_list>",  # Empty
-        ],
-    )
-    res = await run_requirements_extraction_categorized(
-        context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
-    )
-
-    assert res is not None
-    assert '<requirement id="R1">' in res
-    assert '<requirement id="R2">' in res
-    assert "<category>Existence</category>" in res
-    assert "<category>Error Scenarios</category>" in res
-    assert res.count("<requirement id=") == 2
-
-
-@pytest.mark.asyncio
-async def test_run_requirements_extraction_categorized_failed_category(
-    mock_config: Config,
-    mock_ui: MagicMock,
-    mock_llm: MagicMock,
-    tmp_path: Path,
-    mocker: MockerFixture,
-) -> None:
-    """A failed category request fails the phase instead of being skipped."""
+    """A failed request fails the phase and caches nothing."""
     context = WorkflowContext(
         feature_id="feat-failed",
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
@@ -607,12 +452,11 @@ async def test_run_requirements_extraction_categorized_failed_category(
     )
     jinja_env = MagicMock()
     jinja_env.get_template.return_value.render.return_value = "Mock Template"
-    empty = "<requirements_list></requirements_list>"
     mocker.patch(
         "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=[empty, WorkflowError("timeout"), empty, empty, empty],
+        side_effect=WorkflowError("timeout"),
     )
-    with pytest.raises(WorkflowError, match="categories: Common Use Cases"):
+    with pytest.raises(WorkflowError, match="timeout"):
         await run_requirements_extraction_categorized(
             context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
         )
@@ -627,9 +471,8 @@ async def test_run_requirements_extraction_categorized_with_rationale(
     tmp_path: Path,
     mocker: MockerFixture,
 ) -> None:
-    """Test categorized requirements extraction with a rationale for an empty
-    category.
-    """
+    """The rationale for categories without requirements is shown, not
+    kept."""
     context = WorkflowContext(
         feature_id="feat-rationale",
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
@@ -637,23 +480,12 @@ async def test_run_requirements_extraction_categorized_with_rationale(
     )
     jinja_env = MagicMock()
     jinja_env.get_template.return_value.render.return_value = "Mock Template"
-
-    # Mock generate_safe to return one category with a requirement and one
-    # with a rationale
-    req_xmls = [
-        '<requirements_list><requirement id="R1">'
-        "<category>Existence</category><description>D1</description>"
-        "</requirement></requirements_list>",
-        "<requirements_list><rationale>This feature is a simple object and "
-        "has no complex invalidation rules.</rationale>"
-        "</requirements_list>",
-        "<requirements_list></requirements_list>",  # Empty without rationale
-        "<requirements_list></requirements_list>",
-        "<requirements_list></requirements_list>",
-    ]
     mocker.patch(
         "wptgen.phases.requirements_extraction.generate_safe",
-        side_effect=req_xmls,
+        return_value='<requirements_list><requirement id="R1">'
+        "<category>Existence</category><description>D1</description>"
+        "</requirement><rationale>Invalidation: the feature has no "
+        "state to invalidate.</rationale></requirements_list>",
     )
     res = await run_requirements_extraction_categorized(
         context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
@@ -661,11 +493,8 @@ async def test_run_requirements_extraction_categorized_with_rationale(
 
     assert res is not None
     assert '<requirement id="R1">' in res
-    assert "rationale" not in res  # Final XML should NOT contain rationales
-
-    # Verify ui.info was called with the rationale
+    assert "rationale" not in res
     mock_ui.info.assert_any_call(
-        "No requirements found for category [Common Use Cases] "
-        "This feature is a simple object and has no complex "
-        "invalidation rules."
+        "Categories without requirements: Invalidation: the feature has no "
+        "state to invalidate."
     )

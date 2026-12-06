@@ -22,11 +22,11 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 
 ## Phase 2: Requirements Extraction (`requirements_extraction.py`)
 
-*   **Responsibility:** Synthesizes specification text into structured, granular technical requirements. It supports parallel, categorized, and iterative extraction modes for complex or large specs.
+*   **Responsibility:** Synthesizes specification text into structured, granular technical requirements. It supports categorized, iterative and single-prompt extraction modes.
 *   **Inputs:** `WorkflowContext` (containing the spec context), `Config`, `LLMClient`, `UIProvider`, `jinja_env`, and an optional cache directory `Path`.
 *   **Outputs:** A string of XML containing the extracted requirements, which is then attached to `WorkflowContext.requirements_xml`. The same requirements are kept as structured data in `WorkflowContext.requirements` and `requirements.json`, each with the spec URL its quote was found in and the spec `anchors` it falls under: those inside the quote, or else the nearest definition or heading id before it.
 *   **LLM Integration:** Uses the LLM extensively to process the raw HTML/text of the spec and transform normative statements into isolated, testable requirements. It utilizes three different versions of prompts depending on configuration flags:
-    *   **Categorized (Default):** Extracts requirements in one call per category: Existence, Common Use Cases, Error Scenarios, Invalidation and Integration. A CSS feature, one whose compat data keys are all `css.` keys (or, without keys, whose specs are all CSS specs), uses Values and Layout instead.
+    *   **Categorized (Default):** Extracts requirements in one call that sorts each into one category: Existence, Common Use Cases, Error Scenarios, Invalidation or Integration. Requirements are numbered in category order, and the call names the categories it found none in, with a reason. A CSS feature, one whose compat data keys are all `css.` keys (or, without keys, whose specs are all CSS specs), uses Values and Layout instead.
         *   **System Prompt:** `requirements_extraction_categorized_system.jinja`
         *   **User Prompt:** `requirements_extraction_categorized.jinja`
     *   **Iterative (via `--detailed-requirements` flag):** Iterates through the specification chunk by chunk for very large and complex specs.
@@ -35,9 +35,9 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
     *   **Single Prompt (via `--single-prompt-requirements` flag):** A simpler approach attempting extraction in a single pass without categorization.
         *   **System Prompt:** `requirements_extraction_system.jinja`
         *   **User Prompt:** `requirements_extraction.jinja`
-    *   A request that still fails after the LLM client's retries fails the phase; a failed category is never treated as one with no requirements.
-    *   The feature description only sets the scope: the prompts say to follow the spec where they disagree. In categorized extraction, the first category's call also reports claims in the description that the spec contradicts, each with the spec text that contradicts it. A claim is kept only if that text is found in the spec; it's printed as a warning and saved as `description_conflicts` in `requirements.json`.
-    *   Categories are extracted in separate calls, so the same rule can come back under two of them. A requirement whose spec quote repeats an earlier one, or contains or is contained in one from another category that is at most twice as long, is dropped, with a message naming the one it repeats.
+    *   A request that still fails after the LLM client's retries fails the phase.
+    *   The feature description only sets the scope: the prompts say to follow the spec where they disagree. In categorized extraction, the call also reports claims in the description that the spec contradicts, each with the spec text that contradicts it. A claim is kept only if that text is found in the spec; it's printed as a warning and saved as `description_conflicts` in `requirements.json`.
+    *   The prompt asks for each rule once, under one category. Requirements that share a spec quote are all kept: one algorithm can define several behaviors that tests check separately.
 
 ## Related Tests (`related_tests.py`, with `--find-related-tests`)
 

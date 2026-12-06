@@ -33,12 +33,13 @@ You are a Principal Software Engineer in Test (SDET) and a W3C Specification Ana
 # EXTRACTION PROTOCOL
 Read the `<spec_document>`{% if has_mdn %} and `<mdn_document>`{% endif %}{% if has_explainer %} and `<explainer>`{% endif %} and extract every normative requirement that fits within the scope of the `<feature_definition>`.
 
-**CRITICAL:** You MUST ONLY extract requirements that fall into the following specific category:
+Sort each requirement into one of these categories:
+{% for category_name, category_description in categories -%}
 * **{{category_name}}**: {{category_description}}
+{% endfor %}
+Give each rule once, under the category it fits best; never repeat a rule under a second category. Rules defined in one algorithm are separate requirements when a test would observe them separately, even if they share a spec quote.
 
-DO NOT extract requirements for any other category.
-
-If the specification contains NO normative requirements for this specific category within the feature scope, it is expected and perfectly acceptable to return an empty list, but you MUST provide a brief rationale within a `<rationale>` tag explaining why (e.g., the category is inapplicable or no absolute MUST/SHALL requirements were found).
+Some categories may have no requirements within the feature scope; that is expected. Add one `<rationale>` naming each such category and briefly why (e.g., the category is inapplicable or no normative requirements were found).
 
 {% if check_description -%}
 # DESCRIPTION CHECK
@@ -48,24 +49,20 @@ The `<feature_description>` is a short summary written apart from the spec, and 
 # STRICT OUTPUT FORMAT
 Your entire response must be a single `<requirements_list>` XML block. Do not wrap your response in markdown backticks.
 
-If requirements are found:
 <requirements_list>
   <requirement id="R1">
-    <category>{{category_name}}</category>
+    <category>[One of the category names above]</category>
     <description>[Detailed explanation of the specific behavior that must be tested]</description>
     <spec_quote>[Exact text copied from the spec that states this rule]</spec_quote>
   </requirement>
+  <rationale>[The categories without requirements, and why]</rationale>
 </requirements_list>
 
 {% if check_description -%}
-A contradiction between the feature description and the spec, in either case:
+A contradiction between the feature description and the spec:
   <description_conflict>
     <claim>[Words from the feature description]</claim>
     <spec_quote>[Exact text copied from the spec that contradicts them]</spec_quote>
   </description_conflict>
 
 {% endif -%}
-If NO requirements are found for this category:
-<requirements_list>
-  <rationale>[A brief explanation of why no normative requirements for {{category_name}} were found in the spec within the feature scope]</rationale>
-</requirements_list>
