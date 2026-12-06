@@ -113,11 +113,12 @@ async def run_test_generation(
             lines.append(entry["approach"])
         if entry.get("also_checks"):
             features = [check["feature"] for check in entry["also_checks"]]
+            named = ", ".join(features)
+            mapping = ", ".join([context.feature_id or "", *features])
             lines.append(
-                f"⚠ This test also checks rules of {', '.join(features)}: "
+                f"⚠ This test also checks rules of {named}: "
                 + " ".join(check["reason"] for check in entry["also_checks"])
-                + " Suggested mapping: "
-                f"[{', '.join([context.feature_id or '', *features])}]."
+                + f" Suggested mapping: [{mapping}]."
             )
         title = entry["file"] or "New test file"
         other_features = [
@@ -128,12 +129,12 @@ async def run_test_generation(
         if entry.get("extends"):
             title = f"Extend {title}"
             if other_features:
+                others = ", ".join(other_features)
                 lines.append(
-                    f"⚠ This test is mapped to {', '.join(other_features)}. "
+                    f"⚠ This test is mapped to {others}. "
                     "WPT maps whole files, so extending it would count its "
                     f"other subtests toward {context.feature_id}, and failures "
-                    "in the new ones against "
-                    f"{', '.join(other_features)}."
+                    f"in the new ones against {others}."
                 )
         ui.report_test_suggestion(i + 1, title, "\n".join(lines), None)
         if entry.get("extends") and other_features:
@@ -149,7 +150,9 @@ async def run_test_generation(
             if choice == "skip":
                 continue
             if choice == "new":
-                ui.info(f"Writing a new test file instead of {entry['file']}.")
+                ui.info(
+                    "Writing a new test file instead of " + entry["file"] + "."
+                )
                 entry = _as_new_file(entry, context.feature_id)
                 entries[i] = entry
         elif not (config.yes_tests or ui.confirm("Generate this test?")):
@@ -174,9 +177,10 @@ def _as_new_file(
 ) -> dict[str, Any]:
     """A plan entry that writes a new test file in place of extending
     `entry`'s, following that test."""
+    path = entry["file"]
     approach = (
-        f"{entry['approach']} Write a new test file for `{feature_id}` "
-        f"alone, following {entry['file']}, instead of extending it."
+        entry["approach"] + f" Write a new test file for `{feature_id}` "
+        f"alone, following {path}, instead of extending it."
     ).strip()
     return {
         "file": "",

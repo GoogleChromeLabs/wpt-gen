@@ -152,6 +152,8 @@ def _documents_xml(
     documents: list[tuple[str, list[tuple[str, str, int]]]],
     tested: Counter[str],
 ) -> str:
+    """The candidate sections of each document, with their sizes and how
+    many mapped tests link to them."""
     blocks = []
     for url, headings in documents:
         rows = [f'<document url="{escape(url)}">']

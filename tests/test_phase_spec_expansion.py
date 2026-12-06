@@ -95,6 +95,7 @@ async def test_run_spec_expansion(
     )
 
     assert added == [f"{CSS2}#floats", f"{OWN}#legacy"]
+    assert context.spec_contents is not None
     assert list(context.spec_contents) == [f"{OWN}#inner", *added]
     assert context.spec_anchors[f"{OWN}#legacy"] == [(0, "legacy")]
     prompt = generate.call_args.args[0]

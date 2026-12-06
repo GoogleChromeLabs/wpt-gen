@@ -222,7 +222,8 @@ def parse_related_tests(
 def _requirements_xml(context: WorkflowContext) -> str:
     rows = [
         f'  <requirement id="{escape(r["id"])}">'
-        f"{escape(r['description'])}</requirement>"
+        + escape(r["description"])
+        + "</requirement>"
         for r in context.requirements
     ]
     return "\n".join(["<requirements_list>", *rows, "</requirements_list>"])
@@ -384,7 +385,8 @@ async def run_related_test_discovery(
     result["related"] = related
 
     for test in related:
-        ui.info(f"Related: {test['path']} ({', '.join(test['covers'])})")
+        covers = ", ".join(test["covers"])
+        ui.info("Related: " + test["path"] + f" ({covers})")
     if not related:
         ui.info("None of the candidates tests a requirement.")
         return result

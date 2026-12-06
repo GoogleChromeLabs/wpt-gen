@@ -96,7 +96,7 @@ def _existing_tests(
             continue
         for test in requirement.get("tests", []):
             covers.setdefault(test, []).append(
-                escape(f"{requirement['id']}: {requirement['description']}")
+                escape(requirement["id"] + ": " + requirement["description"])
             )
     tests = sorted(covers, key=lambda test: -len(covers[test]))
     checks: dict[str, str] = {}
@@ -326,7 +326,7 @@ def plan_entry_xml(
         ("approach", entry.get("approach")),
         ("feature_id", feature_id),
         *[
-            ("also_checks", f"{check['feature']}: {check['reason']}")
+            ("also_checks", check["feature"] + ": " + check["reason"])
             for check in entry.get("also_checks", [])
         ],
         *[("related_test", test) for test in related[:MAX_RELATED_TESTS]],
