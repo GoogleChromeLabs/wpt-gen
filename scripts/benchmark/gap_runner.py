@@ -41,8 +41,14 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from benchmark.gap_manifest import GapEntry, load_gap_manifest  # noqa: E402
+from benchmark.gap_manifest import (  # noqa: E402
+    GapEntry,
+    GapManifestError,
+    load_gap_manifest,
+    select_gap_entries,
+)
 from benchmark.gap_payload import GapPayload  # noqa: E402
+from benchmark.gap_preflight import run_gap_preflight  # noqa: E402
 from benchmark.gap_score_report import (  # noqa: E402
     build_report_markdown,
     write_score,
@@ -480,13 +486,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.jobs < 1:
         raise GapHarnessError("--jobs must be at least 1")
 
-    pin, canary, entries = load_gap_manifest(args.manifest)
-    selected = entries
+    manifest = load_gap_manifest(args.manifest)
+    pin = manifest.wpt_upstream_commit
+    canary = manifest.canary
+    selected = select_gap_entries(manifest, "dev")
     repeats = args.repeats
     if args.score_only:
         selected, repeats = discover_gap_runs(args.out, selected)
         if not selected or repeats == 0:
             raise GapHarnessError("--score-only found no run directories")
+    else:
+        run_gap_preflight(manifest, selected, args.wpt_dir)
 
     tasks = [
         (entry, rep, args.out / "runs" / entry.id / f"rep-{rep}")
@@ -584,6 +594,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except GapHarnessError as exc:
+    except (GapHarnessError, GapManifestError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         raise SystemExit(1) from exc
