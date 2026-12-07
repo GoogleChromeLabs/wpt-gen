@@ -107,6 +107,7 @@ class Config:
     detailed_requirements: bool = False
     include_mdn_docs: bool = False
     draft: bool = False
+    web_features_ref: str = "main"
     chromestatus: bool = False
     single_prompt_requirements: bool = False
     use_lightweight: bool = False
@@ -263,6 +264,7 @@ def load_config(
     detailed_requirements_override: bool = False,
     include_mdn_docs_override: bool = False,
     draft_override: bool = False,
+    web_features_ref_override: str | None = None,
     chromestatus_override: bool = False,
     single_prompt_requirements_override: bool = False,
     use_lightweight_override: bool = False,
@@ -381,6 +383,14 @@ def load_config(
     )
 
     draft = draft_override or yaml_data.get("draft", False)
+    raw_web_features_ref = web_features_ref_override or yaml_data.get(
+        "web_features_ref"
+    )
+    web_features_ref = (
+        raw_web_features_ref.strip()
+        if isinstance(raw_web_features_ref, str) and raw_web_features_ref.strip()
+        else "main"
+    )
     chromestatus = chromestatus_override or yaml_data.get("chromestatus", False)
     detailed_requirements = detailed_requirements_override or yaml_data.get(
         "detailed_requirements", False
@@ -491,6 +501,7 @@ def load_config(
         detailed_requirements=detailed_requirements,
         include_mdn_docs=include_mdn_docs,
         draft=draft,
+        web_features_ref=web_features_ref,
         chromestatus=chromestatus,
         single_prompt_requirements=single_prompt_requirements,
         use_lightweight=use_lightweight_override,
