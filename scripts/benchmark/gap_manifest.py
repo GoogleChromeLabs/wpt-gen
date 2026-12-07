@@ -173,10 +173,6 @@ def load_gap_manifest(path: Path) -> GapManifest:
         raise GapManifestError(f"invalid YAML in {path}: {exc}") from exc
 
     root = _mapping(raw, "manifest root must be a mapping")
-    _require(
-        "gap_corpus" not in root,
-        '"gap_corpus" is no longer supported; use "entries"',
-    )
 
     wpt_upstream_commit = _string(
         root,

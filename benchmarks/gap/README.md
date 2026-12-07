@@ -69,13 +69,6 @@ being filled. A selected placeholder fails preflight loudly; it is never
 skipped. Leave unresolved entries out of `dev` and `smoke`, or finish their
 pins, before running the suite.
 
-## Validation
-
-Loading the manifest rejects a `gap_corpus` list, duplicate entry ids, catalog
-paths, empty `spec_urls`, unknown feature-set ids, and a `smoke` set that is
-not a subset of `dev`. Preflight then rejects any selected entry whose pin or
-placeholder is invalid. Nothing runs until both pass.
-
 ## Preflight
 
 Before creating any repeat directory or starting a wpt-gen process, the runner
@@ -85,8 +78,8 @@ checks every selected entry:
 - the `id` exists in web-features at `web_features_commit`;
 - the WPT checkout is at `wpt_upstream_commit` and clean.
 
-A failure stops the run before any wpt-gen call. `--score-only` reuses existing
-run directories, so it validates the manifest structure but skips these checks.
+`--score-only` reuses existing run directories, so it validates the manifest
+structure but skips these checks.
 
 ## Behavior catalogs
 

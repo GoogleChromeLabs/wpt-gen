@@ -225,14 +225,6 @@ def test_parser_rejects_malformed_spec_urls(
         load_gap_manifest(_write_manifest(tmp_path, data))
 
 
-def test_parser_rejects_old_manifest_shape(tmp_path: Path) -> None:
-    data = _manifest_data()
-    data["gap_corpus"] = data.pop("entries")
-
-    with pytest.raises(GapManifestError, match="gap_corpus"):
-        load_gap_manifest(_write_manifest(tmp_path, data))
-
-
 def test_parser_rejects_entry_without_catalog(tmp_path: Path) -> None:
     data = _manifest_data()
     data["entries"] = [{"id": "example"}]
