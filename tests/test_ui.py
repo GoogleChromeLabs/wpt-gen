@@ -219,9 +219,12 @@ def test_report_audit_worksheet(
 def test_report_test_suggestion(
     ui: RichUIProvider, mock_console: MagicMock
 ) -> None:
-    """Test report_test_suggestion semantic method."""
-    ui.report_test_suggestion(1, "Title", "Desc", "Type")
+    """Test report_test_suggestion semantic method. Brackets in the text are
+    shown, not read as markup."""
+    ui.report_test_suggestion(1, "Title", "Mapping: [feat, other].", "Type")
     mock_console.print.assert_called_once()
+    panel = mock_console.print.call_args.args[0]
+    assert "\\[feat, other]" in panel.renderable
 
 
 def test_report_generation_summary(

@@ -1,0 +1,15 @@
+Choose more spec sections for the web feature `{{ feature_id }}`{% if feature_name %} ({{ feature_name }}){% endif %}.
+{%- if feature_description %}
+
+<feature_description>{{ feature_description }}</feature_description>
+{%- endif %}
+
+<feature_sections>
+{%- for url in spec_urls %}
+  <url>{{ url }}</url>
+{%- endfor %}
+</feature_sections>
+
+<candidate_sections>
+{{ documents_xml }}
+</candidate_sections>

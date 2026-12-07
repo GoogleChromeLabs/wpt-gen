@@ -28,7 +28,10 @@ from typing import Any
 from google.adk.tools.function_tool import FunctionTool
 
 from wptgen.context import fetch_and_extract_text, find_feature_tests
-from wptgen.web_features_manifest import WebFeaturesManifestError
+from wptgen.web_features_manifest import (
+    WPT_COMMAND,
+    WebFeaturesManifestError,
+)
 from wptgen.lint_ext import check_file as run_lint_ext_checks
 from wptgen.ui import UIProvider
 
@@ -294,7 +297,7 @@ def run_test_file(
         # `--yes` lets `./wpt run` download a missing webdriver instead of
         # prompting, since its output is captured and nobody sees the prompt.
         cmd = [
-            "./wpt",
+            *WPT_COMMAND,
             "run",
             "--yes",
             "--channel",
@@ -395,7 +398,7 @@ def lint_file(wpt_path: Path, rel_path: str) -> dict[str, Any]:
     """
     try:
         result = subprocess.run(
-            ["./wpt", "lint", "--json", f"./{rel_path}"],
+            [*WPT_COMMAND, "lint", "--json", f"./{rel_path}"],
             cwd=str(wpt_path),
             capture_output=True,
             text=True,

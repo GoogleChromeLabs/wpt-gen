@@ -35,6 +35,7 @@ class WorkflowPhase(StrEnum):
 
     CONTEXT_ASSEMBLY = "context_assembly"
     REQUIREMENTS_EXTRACTION = "requirements_extraction"
+    RELATED_TESTS = "related_tests"
     COVERAGE_AUDIT = "coverage_audit"
     PLANNING = "planning"
     GENERATION = "generation"
@@ -75,6 +76,24 @@ REQUIREMENT_CATEGORIES = [
         "Integration",
         "Rules defining mandatory interactions with other platform features, "
         "if any.",
+    ),
+]
+
+# For CSS features, whose specs define values and layout rather than
+# interfaces, exceptions and caching.
+CSS_REQUIREMENT_CATEGORIES = [
+    (
+        "Values",
+        "Rules defining the feature's syntax, initial values, inheritance, "
+        "and computed or used values, including how invalid values are "
+        "handled.",
+    ),
+    (
+        "Layout",
+        "Rules defining the boxes the feature generates and how they are laid "
+        "out: formatting contexts, sizing, positioning, margins and floats, "
+        "including when the element is a flex or grid item, absolutely "
+        "positioned or replaced.",
     ),
 ]
 
@@ -139,6 +158,8 @@ class FeatureMetadata:
     source: DataSource = DataSource.WEB_FEATURES
     explainer_links: list[str] = field(default_factory=list)
     wpt_descr: str | None = None
+    # Browser compat data keys, such as "css.properties.display.flow-root".
+    compat_features: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the metadata to a dictionary."""
@@ -157,6 +178,9 @@ class WPTContext:
     test_contents: dict[str, str] = field(default_factory=dict)
     dependency_contents: dict[str, str] = field(default_factory=dict)
     test_to_deps: dict[str, set[str]] = field(default_factory=dict)
+    # Tests in test_contents that aren't mapped to the feature, found by
+    # searching WPT for its names.
+    related_tests: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the context to a dictionary, serializing sets as lists."""
@@ -208,6 +232,11 @@ class WorkflowContext:
     # The extracted requirements, with each one's audit `status` and cited
     # `tests` once the audit has run.
     requirements: list[dict[str, Any]] = field(default_factory=list)
+    # The search for related tests: its terms, candidates and the tests
+    # judged to test a requirement. Empty if it didn't run.
+    related_test_search: dict[str, Any] = field(default_factory=dict)
+    # Claims in the feature description that the spec contradicts.
+    description_conflicts: list[dict[str, str]] = field(default_factory=list)
     audit_response: str | None = None
     suggestions: list[str] = field(default_factory=list)
     # One per uncovered requirement, built by wpt-gen after the audit.
@@ -244,6 +273,8 @@ class WorkflowContext:
             ),
             "requirements_xml": self.requirements_xml,
             "requirements": self.requirements,
+            "related_test_search": self.related_test_search,
+            "description_conflicts": self.description_conflicts,
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
             "test_suggestions": self.test_suggestions,
@@ -310,6 +341,8 @@ class WorkflowContext:
             wpt_context=wpt_context,
             requirements_xml=data.get("requirements_xml"),
             requirements=data.get("requirements") or [],
+            related_test_search=data.get("related_test_search") or {},
+            description_conflicts=data.get("description_conflicts") or [],
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),
             test_suggestions=data.get("test_suggestions") or [],

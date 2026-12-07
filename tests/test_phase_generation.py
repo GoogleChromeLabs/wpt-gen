@@ -177,7 +177,8 @@ async def test_run_test_generation_approves_plan_entries(
     mocker: MockerFixture,
 ) -> None:
     """Suggestions are planned into files, each approved and written as one
-    entry, and a plan that still fits the suggestions is reused."""
+    entry, with a warning for other features it checks, and a plan that
+    still fits the suggestions is reused."""
     second = dict(SUGGESTION, requirement_id="R3", description="Also throws")
     context = WorkflowContext(
         feature_id="feat",
@@ -188,7 +189,12 @@ async def test_run_test_generation_approves_plan_entries(
     )
     plan = {
         "entries": [
-            {"file": "api/a.html", "covers": ["R1", "R3"], "approach": ""}
+            {
+                "file": "api/a.html",
+                "covers": ["R1", "R3"],
+                "approach": "",
+                "also_checks": [{"feature": "other", "reason": "Why."}],
+            }
         ],
         "skipped": [],
     }
@@ -208,6 +214,10 @@ async def test_run_test_generation_approves_plan_entries(
 
     planner.assert_awaited_once()
     mock_ui.confirm.assert_called_once()
+    assert (
+        "⚠ This test also checks rules of other: Why. Suggested mapping: "
+        "[feat, other]."
+    ) in mock_ui.report_test_suggestion.call_args[0][2]
     approved = mock_adk.call_args.args[0]
     assert len(approved) == 1
     assert "<file>api/a.html</file>" in approved[0]
@@ -218,6 +228,55 @@ async def test_run_test_generation_approves_plan_entries(
         context, mock_config, mock_llm, mock_ui, MagicMock()
     )
     planner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_test_generation_new_file_for_mixed_mapping(
+    mock_config: Config,
+    mock_ui: MagicMock,
+    mock_llm: MagicMock,
+    mocker: MockerFixture,
+) -> None:
+    """Extending a test mapped to another feature is offered as a new file
+    instead, and the plan records the choice."""
+    context = WorkflowContext(
+        feature_id="feat",
+        metadata=FeatureMetadata("Feat", "D", ["url"]),
+        audit_response="audit",
+        requirements=REQUIREMENTS,
+        test_suggestions=[SUGGESTION],
+        test_plan={
+            "entries": [
+                {
+                    "file": "api/a.html",
+                    "covers": ["R1"],
+                    "approach": "Add a subtest.",
+                    "extends": True,
+                    "mapped_to": ["other", "feat"],
+                }
+            ],
+            "skipped": [],
+        },
+    )
+    mock_adk = mocker.patch(
+        "wptgen.phases.generation._generate_adk_loop", return_value=[]
+    )
+    mock_ui.prompt.return_value = "new"
+
+    await run_test_generation(
+        context, mock_config, mock_llm, mock_ui, MagicMock()
+    )
+
+    assert "mapped to other." in mock_ui.report_test_suggestion.call_args[0][2]
+    mock_ui.confirm.assert_not_called()
+    entry = context.test_plan["entries"][0]
+    assert entry["file"] == ""
+    assert not entry["extends"]
+    assert entry["approach"] == (
+        "Add a subtest. Write a new test file for `feat` alone, following "
+        "api/a.html, instead of extending it."
+    )
+    assert "<file>" not in mock_adk.call_args.args[0][0]
 
 
 @pytest.mark.asyncio

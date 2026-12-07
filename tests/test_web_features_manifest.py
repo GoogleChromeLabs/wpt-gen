@@ -29,6 +29,7 @@ from wptgen.models import WorkflowContext
 from wptgen.web_features_manifest import (
     CACHE_SUBDIR,
     KEEP_CACHED_MANIFESTS,
+    WPT_COMMAND,
     ResolvedManifest,
     WebFeaturesManifestError,
     WPTCheckout,
@@ -339,7 +340,7 @@ def test_resolve_build_timeout(
     real_run = subprocess.run
 
     def fake_run(cmd: list[str], **kwargs: Any) -> Any:
-        if cmd[0] == "./wpt":
+        if cmd[:2] == WPT_COMMAND:
             raise subprocess.TimeoutExpired(cmd, 1)
         return real_run(cmd, **kwargs)
 

@@ -32,7 +32,10 @@ from wptgen.agents.tools import (
 )
 from wptgen.config import Config
 from wptgen.ui import UIProvider
-from wptgen.web_features_manifest import WebFeaturesManifestError
+from wptgen.web_features_manifest import (
+    WPT_COMMAND,
+    WebFeaturesManifestError,
+)
 
 
 def _create_mock_config(
@@ -763,7 +766,12 @@ def test_agent_tools_run_wpt_lint_flag_injection(
     assert result["status"] == "success"
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
-    assert args[0] == ["./wpt", "lint", "--json", "./--dummy-flag.html"]
+    assert args[0] == [
+        *WPT_COMMAND,
+        "lint",
+        "--json",
+        "./--dummy-flag.html",
+    ]
 
 
 def test_agent_tools_run_wpt_test_flag_injection(
@@ -789,8 +797,8 @@ def test_agent_tools_run_wpt_test_flag_injection(
     assert result["status"] == "success"
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
-    # cmd looks like: ['./wpt', 'run', '--yes', '--channel', 'canary',
+    # cmd looks like: [python, 'wpt', 'run', '--yes', '--channel', 'canary',
     # '--headless', '--log-raw', ..., 'chrome', './--dummy-flag.html']
     assert args[0][-1] == "./--dummy-flag.html"
-    assert args[0][0:3] == ["./wpt", "run", "--yes"]
+    assert args[0][0:4] == [*WPT_COMMAND, "run", "--yes"]
     assert kwargs["stdin"] == subprocess.DEVNULL

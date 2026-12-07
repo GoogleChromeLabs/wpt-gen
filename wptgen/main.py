@@ -337,6 +337,27 @@ def generate(
             ),
         ),
     ] = False,
+    find_related_tests: Annotated[
+        bool,
+        typer.Option(
+            "--find-related-tests",
+            help=(
+                "Before the audit, search WPT for tests of the feature that "
+                "aren't mapped to it, and audit those too."
+            ),
+        ),
+    ] = False,
+    expand_specs: Annotated[
+        bool,
+        typer.Option(
+            "--expand-specs",
+            help=(
+                "Before extracting requirements, add the spec sections that "
+                "define the feature's behavior beyond its own, chosen from "
+                "the specs its sections and mapped tests link to."
+            ),
+        ),
+    ] = False,
     config_path: Annotated[
         str,
         typer.Option(
@@ -678,6 +699,8 @@ def generate(
         )
         config.map_web_features = wf_yml_update
         config.fail_on_flagged = fail_on_flagged
+        config.find_related_tests = find_related_tests
+        config.expand_specs = expand_specs
 
         _execute_workflow(
             ui=ui,
@@ -1640,6 +1663,27 @@ def audit(
             dir_okay=True,
         ),
     ] = None,
+    find_related_tests: Annotated[
+        bool,
+        typer.Option(
+            "--find-related-tests",
+            help=(
+                "Before the audit, search WPT for tests of the feature that "
+                "aren't mapped to it, and audit those too."
+            ),
+        ),
+    ] = False,
+    expand_specs: Annotated[
+        bool,
+        typer.Option(
+            "--expand-specs",
+            help=(
+                "Before extracting requirements, add the spec sections that "
+                "define the feature's behavior beyond its own, chosen from "
+                "the specs its sections and mapped tests link to."
+            ),
+        ),
+    ] = False,
     config_path: Annotated[
         str,
         typer.Option(
@@ -1952,6 +1996,8 @@ def audit(
             run_on_browser_override=run_on_browser,
             run_on_channel_override=run_on_channel,
         )
+        config.find_related_tests = find_related_tests
+        config.expand_specs = expand_specs
 
         _execute_workflow(
             ui=ui,

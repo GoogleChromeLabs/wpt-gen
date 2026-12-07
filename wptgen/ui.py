@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.prompt import Confirm
@@ -515,13 +516,15 @@ class RichUIProvider:
         test_type: str | None = None,
     ) -> None:
         """Displays a panel with a single test suggestion."""
-        content = f"[bold cyan]Description:[/bold cyan] {description}"
+        # The text is spec and plan prose, which can contain brackets, such as
+        # "[0, 1, -1]" or a suggested mapping, that rich reads as markup.
+        content = f"[bold cyan]Description:[/bold cyan] {escape(description)}"
         if test_type:
             content += f"\n[bold cyan]Test Type:[/bold cyan] {test_type}"
 
         title_str = (
             f"[bold cyan] Test Suggestion #{suggestion_index}:[/bold cyan] "
-            f"[white]{title}[/white]"
+            f"[white]{escape(title)}[/white]"
         )
         self.console.print(
             Panel(

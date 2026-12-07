@@ -215,10 +215,16 @@ def extract_feature_metadata(feature_data: dict[str, Any]) -> FeatureMetadata:
     elif isinstance(spec_info, str):
         specs.append(spec_info)
 
+    compat_features = feature_data.get("compat_features")
     return FeatureMetadata(
         name=str(feature_data.get("name", "Unknown Feature")),
         description=str(feature_data.get("description", "")),
         specs=specs,
+        compat_features=(
+            [str(key) for key in compat_features]
+            if isinstance(compat_features, list)
+            else []
+        ),
     )
 
 
@@ -529,6 +535,7 @@ def fetch_page_section(url: str) -> SpecSection | None:
         return None
 
     soup = BeautifulSoup(html, "lxml")
+    _name_headings(soup)
 
     # Strip out boilerplate that isn't spec content
     for element in soup(
@@ -569,6 +576,20 @@ _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _SECTIONING_TAGS = ("section", "article")
 
 
+def _name_headings(soup: Tag) -> None:
+    """Gives each heading without an id the name of the <a name> in it.
+
+    Older specs, such as CSS 2, mark sections with <a name> in the heading
+    instead of an id.
+    """
+    for heading in soup.find_all(_HEADING_TAGS):
+        if heading.get("id"):
+            continue
+        named = heading.find("a", attrs={"name": True})
+        if isinstance(named, Tag):
+            heading["id"] = named["name"]
+
+
 def _find_section_root(target: Tag) -> Tag:
     """Resolves the target element to the root of its section for slicing.
 
@@ -598,6 +619,7 @@ def _slice_html_by_anchor(html: str, fragment: str) -> str | None:
     """Returns an HTML fragment containing just the section at `fragment`,
     or None if the anchor can't be found."""
     soup = BeautifulSoup(html, "lxml")
+    _name_headings(soup)
     target = soup.find(id=fragment)
     if not isinstance(target, Tag):
         return None
