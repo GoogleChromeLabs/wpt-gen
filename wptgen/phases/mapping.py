@@ -118,7 +118,7 @@ def _unknown_features(
     planned: list[PlannedMapping], known: set[str], ref: str
 ) -> list[str]:
     ids = {f for p in planned for f in p.feature_ids} - known
-    return sorted(f for f in ids if fetch_feature_yaml(f) is None)
+    return sorted(f for f in ids if fetch_feature_yaml(f, ref=ref) is None)
 
 
 def _lost_mappings(
