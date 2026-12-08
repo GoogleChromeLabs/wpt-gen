@@ -533,6 +533,17 @@ def generate(
             ),
         ),
     ] = False,
+    web_features_ref: Annotated[
+        str | None,
+        typer.Option(
+            "--web-features-ref",
+            help=(
+                "Git ref (commit, tag, or branch) of "
+                "web-platform-dx/web-features to read feature data from. "
+                "Defaults to the config value, or 'main'."
+            ),
+        ),
+    ] = None,
     single_prompt_requirements: Annotated[
         bool,
         typer.Option(
@@ -684,6 +695,7 @@ def generate(
             detailed_requirements_override=detailed_requirements,
             include_mdn_docs_override=include_mdn_docs,
             draft_override=draft,
+            web_features_ref_override=web_features_ref,
             single_prompt_requirements_override=single_prompt_requirements,
             use_lightweight_override=use_lightweight,
             use_reasoning_override=use_reasoning,
@@ -818,13 +830,6 @@ def generate_single(
                 [u.strip() for u in spec_urls.split(",")] if spec_urls else []
             )
 
-        if not spec_urls_list and feature_id:
-            feature_data = fetch_feature_yaml(feature_id)
-            if feature_data:
-                metadata = extract_feature_metadata(feature_data)
-                if metadata.specs:
-                    spec_urls_list = metadata.specs
-
         config = load_config(
             config_path=config_path,
             provider_override=provider,
@@ -832,6 +837,16 @@ def generate_single(
             spec_urls_override=spec_urls_list,
             require_api_key=True,
         )
+
+        if not spec_urls_list and feature_id:
+            feature_data = fetch_feature_yaml(
+                feature_id, ref=config.web_features_ref
+            )
+            if feature_data:
+                metadata = extract_feature_metadata(feature_data)
+                if metadata.specs:
+                    spec_urls_list = metadata.specs
+                    config.spec_urls = spec_urls_list
 
         if output_dir:
             config.output_dir = str(output_dir)
