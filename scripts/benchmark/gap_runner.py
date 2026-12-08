@@ -93,8 +93,14 @@ def gap_cli_args(
     wpt_dir: Path,
     config: Path | None = None,
     provider: str | None = None,
+    spec_urls: Sequence[str] = (),
+    web_features_ref: str | None = None,
 ) -> list[str]:
-    """Build the black-box coverage-audit command for one repeat."""
+    """Build the black-box coverage-audit command for one repeat.
+
+    The entry's pinned spec URLs and the pinned web-features commit are what
+    wpt-gen reads, so every repeat sees the inputs preflight checked.
+    """
     cmd = [
         "wpt-gen",
         "generate",
@@ -107,6 +113,10 @@ def gap_cli_args(
         "--no-cache",
         "--yes-tokens",
     ]
+    if spec_urls:
+        cmd.extend(["--spec-urls", ",".join(spec_urls)])
+    if web_features_ref:
+        cmd.extend(["--web-features-ref", web_features_ref])
     if config is not None:
         cmd.extend(["--config", str(config)])
     if provider:
@@ -180,6 +190,7 @@ def run_gap_audit(
     config: Path | None = None,
     provider: str | None = None,
     model: str | None = None,
+    web_features_ref: str | None = None,
 ) -> None:
     """Run one black-box coverage audit in a fresh state directory."""
     try:
@@ -188,7 +199,13 @@ def run_gap_audit(
         assert_no_generation(rep_dir)
 
         cmd = gap_cli_args(
-            entry.id, rep_dir, wpt_dir, config=config, provider=provider
+            entry.id,
+            rep_dir,
+            wpt_dir,
+            config=config,
+            provider=provider,
+            spec_urls=[spec_url.url for spec_url in entry.spec_urls],
+            web_features_ref=web_features_ref,
         )
         completed: subprocess.CompletedProcess[str] | None = None
         for attempt in range(MAX_RETRIES):
@@ -518,6 +535,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     config=args.config,
                     provider=args.provider,
                     model=args.model,
+                    web_features_ref=manifest.web_features_commit,
                 )
                 for entry, _, rep_dir in tasks
             ]

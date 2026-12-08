@@ -213,9 +213,15 @@ def test_gap_cli_args_never_enables_generation() -> None:
         Path("/wpt"),
         config=Path("/wpt-gen.yml"),
         provider="gemini",
+        spec_urls=["https://example.test/a#one", "https://example.test/b#two"],
+        web_features_ref=WEB_FEATURES_PIN,
     )
 
     assert command[:4] == ["wpt-gen", "generate", CORPUS_FEATURE, "--wpt-dir"]
+    assert command[command.index("--spec-urls") + 1] == (
+        "https://example.test/a#one,https://example.test/b#two"
+    )
+    assert command[command.index("--web-features-ref") + 1] == WEB_FEATURES_PIN
     assert "--suggestions-only" in command
     assert "--resume-from" not in command
     assert command[command.index("--state-dir") + 1] == "/state/rep-0"
@@ -272,6 +278,7 @@ def test_run_gap_audit_records_black_box_metadata(
         rep_dir,
         tmp_path / "wpt",
         provider="gemini",
+        spec_urls=["https://example.test/spec#section"],
     )
     assert "--resume-from" not in command
     assert "--model" not in command
@@ -488,6 +495,13 @@ def test_main_runs_black_box_and_writes_reports(
     assert preflight_entries == [["corpus-example"]]
     assert len(commands) == 1
     assert "--resume-from" not in commands[0]
+    assert commands[0][commands[0].index("--spec-urls") + 1] == (
+        "https://example.test/spec#section"
+    )
+    assert (
+        commands[0][commands[0].index("--web-features-ref") + 1]
+        == WEB_FEATURES_PIN
+    )
     assert commands[0][commands[0].index("--state-dir") + 1] == str(
         out / "runs" / "corpus-example" / "rep-0"
     )
