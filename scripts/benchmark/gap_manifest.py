@@ -115,7 +115,7 @@ def _parse_entry(raw: Any, index: int) -> GapEntry:
     )
     spec_urls = [
         _parse_spec_url(item, entry_id, item_index)
-        for item_index, item in enumerate(raw_urls)
+        for item_index, item in enumerate(cast(list[Any], raw_urls))
     ]
     return GapEntry(id=entry_id, catalog=catalog, spec_urls=spec_urls)
 
@@ -192,7 +192,8 @@ def load_gap_manifest(path: Path) -> GapManifest:
         '"entries" must be a non-empty list',
     )
     entries = [
-        _parse_entry(item, index) for index, item in enumerate(raw_entries)
+        _parse_entry(item, index)
+        for index, item in enumerate(cast(list[Any], raw_entries))
     ]
 
     entry_ids: set[str] = set()

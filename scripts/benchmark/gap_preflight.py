@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urldefrag, urlsplit
 
 import yaml
@@ -50,7 +50,7 @@ def _fetch_url(url: str) -> bytes:
             status = getattr(response, "status", 200)
             if status != 200:
                 raise GapHarnessError(f"HTTP {status} fetching {url}")
-            return response.read()
+            return cast(bytes, response.read())
     except urllib.error.HTTPError as exc:
         raise GapHarnessError(f"HTTP {exc.code} fetching {url}") from exc
     except (urllib.error.URLError, OSError) as exc:
