@@ -21,7 +21,7 @@ wpt-gen generate [OPTIONS] WEB_FEATURE_ID
 
 `wpt-gen` reads WPT's own `WEB_FEATURES_MANIFEST.json` to find the tests mapped to a feature, so it always matches WPT's `WEB_FEATURES.yml` rules. At the start of each run it builds the manifest for the checkout's current state (HEAD plus any uncommitted changes) with `./wpt web-features-manifest`.
 
-Manifests are cached per checkout state in `<cache>/web-features-manifest/` and reused by later runs. If the manifest can't be obtained, the run stops. Each run records the checkout it used (HEAD, uncommitted changes) in `wpt_checkout.json` in the state directory.
+Manifests are cached per checkout state in `<cache>/web-features-manifest/` and reused by later runs. If the manifest can't be obtained, the run stops. Each run records the checkout it used (HEAD, uncommitted changes) in `wpt_checkout.json` in the state directory, and the `web-features` git ref it read feature data from in `web_features_ref.json`.
 
 After generation, `wpt-gen` maps each new test to the features the generator declared for it, asks you to confirm the mappings (flagging any beyond the target feature), and, if any `WEB_FEATURES.yml` changed, rebuilds the manifest to check the result (about a minute). The rebuilt manifest is saved with the run's outputs rather than cached.
 
@@ -75,6 +75,7 @@ After generation, `wpt-gen` maps each new test to the features the generator dec
 | `--description` | `-d` | Provide a manual description/summary of the feature to the agent. |
 | `--detailed-requirements` | | Use an iterative process to extract highly granular requirements (slower). |
 | `--draft` | | Enable fetching metadata from the draft features directory. |
+| `--web-features-ref` | | Git ref (commit, tag, or branch) of `web-platform-dx/web-features` to read feature data from, for both released and draft lookups. Defaults to `web_features_ref` from config, or `main`. |
 | `--include-mdn-docs` | | Include MDN documentation in requirements extraction. |
 | `--single-prompt-requirements` | | Use a single-prompt requirements extraction process (legacy). |
 
