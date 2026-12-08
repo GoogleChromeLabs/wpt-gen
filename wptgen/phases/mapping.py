@@ -115,7 +115,7 @@ def _plan(
 
 
 def _unknown_features(
-    planned: list[PlannedMapping], known: set[str]
+    planned: list[PlannedMapping], known: set[str], ref: str
 ) -> list[str]:
     ids = {f for p in planned for f in p.feature_ids} - known
     return sorted(f for f in ids if fetch_feature_yaml(f) is None)
@@ -202,7 +202,9 @@ def run_web_features_mapping(
         known = {feature_id} | (
             set(load_manifest_data(before)) if before else set()
         )
-        unknown = _unknown_features(report.planned, known)
+        unknown = _unknown_features(
+            report.planned, known, config.web_features_ref
+        )
         if unknown:
             report.problems.append(f"Unknown web feature IDs: {_ids(unknown)}")
             raise WorkflowError(report.problems[-1])

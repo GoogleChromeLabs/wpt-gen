@@ -75,9 +75,28 @@ MDN_MAPPINGS_URL = (
     "web-features-mappings/main/mappings/mdn-docs.json"
 )
 
+_WEB_FEATURES_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def _validate_web_features_ref(ref: str) -> str:
+    """Validates a web-features git ref used in a raw.githubusercontent URL."""
+    if not isinstance(ref, str) or not ref or ref.strip() != ref:
+        raise ValueError(
+            "web-features ref must be a non-empty string without surrounding whitespace"
+        )
+    if (
+        not _WEB_FEATURES_REF_RE.fullmatch(ref)
+        or ".." in ref
+        or "//" in ref
+        or ref.endswith("/")
+        or ref.endswith(".")
+    ):
+        raise ValueError(f"Invalid web-features ref: {ref!r}")
+    return ref
+
 
 def fetch_feature_yaml(
-    feature_id: str, draft: bool = False
+    feature_id: str, draft: bool = False, ref: str = "main"
 ) -> dict[str, Any] | None:
     """
     Fetches the YAML definition for a given web feature ID from the
@@ -85,15 +104,16 @@ def fetch_feature_yaml(
 
     Returns the parsed YAML dictionary, or None if the feature ID is not found.
     """
+    ref = _validate_web_features_ref(ref)
     if draft:
         url = (
             "https://raw.githubusercontent.com/web-platform-dx/web-features/"
-            f"main/features/draft/spec/{feature_id}.yml"
+            f"{ref}/features/draft/spec/{feature_id}.yml"
         )
     else:
         url = (
             "https://raw.githubusercontent.com/web-platform-dx/web-features/"
-            f"main/features/{feature_id}.yml"
+            f"{ref}/features/{feature_id}.yml"
         )
 
     try:

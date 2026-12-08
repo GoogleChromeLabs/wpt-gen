@@ -629,6 +629,34 @@ async def test_run_async_workflow_records_wpt_checkout(
 
 
 @pytest.mark.asyncio
+async def test_run_async_workflow_records_web_features_ref(
+    engine: WPTGenEngine, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """The web-features ref the run read feature data from is saved."""
+    engine.config.state_dir = str(tmp_path / "state")
+    engine.config.suggestions_only = True
+    engine.config.web_features_ref = "abc123"
+    mocker.patch(
+        "wptgen.engine.run_context_assembly",
+        return_value=WorkflowContext(feature_id="feat-id"),
+    )
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value="reqs",
+    )
+    mocker.patch("wptgen.engine.run_coverage_audit", return_value="audit")
+
+    await engine._run_async_workflow("feat-id")
+
+    saved = json.loads(
+        (tmp_path / "state" / "web_features_ref.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert saved == {"ref": "abc123"}
+
+
+@pytest.mark.asyncio
 async def test_run_async_workflow_without_manifest_writes_no_checkout(
     engine: WPTGenEngine, mocker: MockerFixture, tmp_path: Path
 ) -> None:
@@ -648,6 +676,12 @@ async def test_run_async_workflow_without_manifest_writes_no_checkout(
     await engine._run_async_workflow("feat-id")
 
     assert not (tmp_path / "state" / "wpt_checkout.json").exists()
+    saved_ref = json.loads(
+        (tmp_path / "state" / "web_features_ref.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert saved_ref == {"ref": engine.config.web_features_ref}
 
 
 def test_save_phase_artifacts_records_spec_quote(

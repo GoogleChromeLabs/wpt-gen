@@ -771,6 +771,79 @@ def test_fetch_feature_yaml_draft(mocker: MockerFixture) -> None:
     )
 
 
+def test_fetch_feature_yaml_uses_pinned_ref(mocker: MockerFixture) -> None:
+    """Test that a custom ref is used for released feature lookups."""
+    mock_urlopen = mocker.patch("wptgen.context._ssrf_safe_opener.open")
+    mock_response = mocker.MagicMock()
+    mock_response.read.return_value = b"name: 'Pinned'"
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    result = fetch_feature_yaml("popover", ref="abc123")
+
+    assert result == {"name": "Pinned"}
+    mock_urlopen.assert_called_once()
+    request_obj = mock_urlopen.call_args[0][0]
+    assert (
+        request_obj.full_url
+        == "https://raw.githubusercontent.com/web-platform-dx/"
+        "web-features/abc123/features/popover.yml"
+    )
+
+
+def test_fetch_feature_yaml_draft_uses_pinned_ref(
+    mocker: MockerFixture,
+) -> None:
+    """Test that a custom ref is used for draft feature lookups."""
+    mock_urlopen = mocker.patch("wptgen.context._ssrf_safe_opener.open")
+    mock_response = mocker.MagicMock()
+    mock_response.read.return_value = b"name: 'Pinned Draft'"
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    result = fetch_feature_yaml("draft-feature", draft=True, ref="abc123")
+
+    assert result == {"name": "Pinned Draft"}
+    mock_urlopen.assert_called_once()
+    request_obj = mock_urlopen.call_args[0][0]
+    assert (
+        request_obj.full_url
+        == "https://raw.githubusercontent.com/web-platform-dx/"
+        "web-features/abc123/features/draft/spec/draft-feature.yml"
+    )
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "",
+        " ",
+        "main ",
+        "main..",
+        "../main",
+        "main/",
+        "main.",
+        "ma in",
+        "main?x",
+        "main#x",
+        "main:main",
+        "main\\x",
+        "main\n",
+    ],
+)
+def test_fetch_feature_yaml_rejects_invalid_ref(
+    ref: str, mocker: MockerFixture
+) -> None:
+    """Unsafe refs are rejected before any URL is built."""
+    mock_urlopen = mocker.patch("wptgen.context._ssrf_safe_opener.open")
+
+    with pytest.raises(
+        ValueError,
+        match="Invalid web-features ref|must be a non-empty string",
+    ):
+        fetch_feature_yaml("popover", ref=ref)
+
+    mock_urlopen.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_fetch_remote_wpt_context(mocker: MockerFixture) -> None:
     """Test successfully fetching remote WPT test files over HTTP."""

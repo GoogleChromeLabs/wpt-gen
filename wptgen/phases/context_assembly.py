@@ -110,7 +110,9 @@ async def run_context_assembly(
             ui.error(f"Feature {feature_id} not found on ChromeStatus.")
             return None
     else:
-        feature_data = fetch_feature_yaml(feature_id, draft=config.draft)
+        feature_data = fetch_feature_yaml(
+            feature_id, draft=config.draft, ref=config.web_features_ref
+        )
         if not feature_data:
             if config.spec_urls and config.feature_description:
                 ui.warning(

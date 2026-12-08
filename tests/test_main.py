@@ -96,6 +96,7 @@ def default_load_config_kwargs() -> (
         "detailed_requirements_override": False,
         "include_mdn_docs_override": False,
         "draft_override": False,
+        "web_features_ref_override": None,
         "single_prompt_requirements_override": False,
         "use_lightweight_override": False,
         "use_reasoning_override": False,
@@ -197,6 +198,12 @@ def test_generate_success(
         ),
         ("--max-parallel-requests", "max_parallel_requests_override", 5, ["5"]),
         ("--draft", "draft_override", True, []),
+        (
+            "--web-features-ref",
+            "web_features_ref_override",
+            "abc123",
+            ["abc123"],
+        ),
         ("--brief-suggestions", "brief_suggestions", True, []),
     ],
 )
@@ -844,6 +851,9 @@ def test_generate_single_with_fetched_specs(
 
     assert result.exit_code == 0
 
+    mock_fetch_yaml.assert_called_once_with(
+        "popover", ref=mock_config.web_features_ref
+    )
     mock_run_single.assert_called_once()
     kwargs = mock_run_single.call_args.kwargs
     assert kwargs["feature_id"] == "popover"

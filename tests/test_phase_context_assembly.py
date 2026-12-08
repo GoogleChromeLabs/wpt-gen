@@ -71,7 +71,7 @@ async def test_run_context_assembly_success(
     mock_slice_spec: MagicMock,
 ) -> None:
     """Test successful context assembly for a registered feature."""
-    mocker.patch(
+    mock_fetch_yaml = mocker.patch(
         "wptgen.phases.context_assembly.fetch_feature_yaml",
         return_value={"name": "feat"},
     )
@@ -106,7 +106,9 @@ async def test_run_context_assembly_success(
     }
     mock_ui.on_phase_start.assert_called_once_with(1, "Context Assembly")
     mock_ui.report_metadata.assert_called_once()
-
+    mock_fetch_yaml.assert_called_once_with(
+        "feat-id", draft=mock_config.draft, ref=mock_config.web_features_ref
+    )
 
 @pytest.mark.asyncio
 async def test_run_context_assembly_with_mdn(
