@@ -25,6 +25,7 @@ from pytest_mock import MockerFixture
 
 from wptgen.context import (
     FeatureMetadata,
+    _section_to_markdown,
     _slice_html_by_anchor,
     extract_dependencies,
     extract_feature_metadata,
@@ -329,6 +330,7 @@ def test_extract_feature_metadata_single_spec() -> None:
         "name": "popover",
         "description": "A popup feature",
         "spec": "https://example.com/spec",
+        "compat_features": ["api.HTMLElement.popover"],
     }
     result = extract_feature_metadata(data)
 
@@ -336,6 +338,7 @@ def test_extract_feature_metadata_single_spec() -> None:
     assert result.name == "popover"
     assert result.description == "A popup feature"
     assert result.specs == ["https://example.com/spec"]
+    assert result.compat_features == ["api.HTMLElement.popover"]
 
 
 def test_extract_feature_metadata_list_spec() -> None:
@@ -976,6 +979,27 @@ def test_slice_html_by_heading_anchor_higher_level_boundary() -> None:
     assert "p3" in sliced
     assert "p4 should be excluded" not in sliced
     assert "Higher" not in sliced
+
+
+def test_slice_html_by_named_anchor_in_heading() -> None:
+    """A section marked by <a name> in its heading, as in CSS 2, is sliced
+    like one with an id, and its name is recorded as an anchor."""
+    html = """
+    <html><body>
+    <h3>10.6.6 <a name="block-root-margin">Other</a></h3>
+    <p>excluded</p>
+    <h3>10.6.7 <a name="root-height">'Auto' heights</a></h3>
+    <p>Absolutely positioned children are ignored.
+    <h2>10.7 <a name="min-max-heights">Minimum heights</a></h2>
+    <p>also excluded</p>
+    </body></html>
+    """
+    sliced = _slice_html_by_anchor(html, "root-height")
+    assert sliced is not None
+    section = _section_to_markdown(sliced)
+    assert "Absolutely positioned children are ignored." in section.markdown
+    assert "excluded" not in section.markdown
+    assert section.anchors == [(0, "root-height")]
 
 
 # ---------------------------------------------------------------------------

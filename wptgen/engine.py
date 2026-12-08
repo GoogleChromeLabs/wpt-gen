@@ -35,6 +35,8 @@ from wptgen.phases.coverage_audit import (
     run_coverage_audit,
 )
 from wptgen.phases.mapping import run_web_features_mapping
+from wptgen.phases.related_tests import run_related_test_discovery
+from wptgen.phases.spec_expansion import run_spec_expansion
 from wptgen.phases.generation import run_test_generation
 from wptgen.phases.requirements_extraction import (
     run_requirements_extraction,
@@ -60,6 +62,20 @@ __all__ = [
     "provide_coverage_report",
     "run_test_generation",
 ]
+
+
+# What the phases after context assembly save, kept when a resumed run has
+# to gather its context again.
+_LATER_PHASE_FIELDS = (
+    "requirements_xml",
+    "requirements",
+    "related_test_search",
+    "audit_response",
+    "test_suggestions",
+    "test_plan",
+    "generated_tests",
+    "feature_mappings",
+)
 
 
 class WPTGenEngine:
@@ -158,6 +174,14 @@ class WPTGenEngine:
                     req_data = json.load(f)
                 context.requirements_xml = req_data.get("requirements_xml")
                 context.requirements = req_data.get("requirements") or []
+            except Exception:
+                pass
+
+        related_file = state_dir / "related_tests.json"
+        if related_file.exists():
+            try:
+                with open(related_file, encoding="utf-8") as f:
+                    context.related_test_search = json.load(f) or {}
             except Exception:
                 pass
 
@@ -268,6 +292,7 @@ class WPTGenEngine:
                 {
                     "requirements_xml": context.requirements_xml,
                     "requirements": context.requirements,
+                    "description_conflicts": context.description_conflicts,
                 },
                 f,
                 indent=2,
@@ -284,6 +309,12 @@ class WPTGenEngine:
             and context.requirements_xml
         ):
             self._save_requirements(context)
+
+        elif phase == WorkflowPhase.RELATED_TESTS:
+            with open(
+                state_dir / "related_tests.json", "w", encoding="utf-8"
+            ) as f:
+                json.dump(context.related_test_search, f, indent=2)
 
         elif phase == WorkflowPhase.COVERAGE_AUDIT and context.audit_response:
             # The audit adds each requirement's verdict.
@@ -344,6 +375,7 @@ class WPTGenEngine:
 
         phases_order = [
             WorkflowPhase.REQUIREMENTS_EXTRACTION,
+            WorkflowPhase.RELATED_TESTS,
             WorkflowPhase.COVERAGE_AUDIT,
             WorkflowPhase.PLANNING,
             WorkflowPhase.GENERATION,
@@ -356,13 +388,19 @@ class WPTGenEngine:
                 return target_idx >= resume_idx
             return not has_data
 
-        # Phase 1: Context Assembly
-        if should_run(None, bool(context.wpt_context)):
-            context = await run_context_assembly(
+        # Phase 1: Context Assembly. A resumed run whose saved state has no
+        # Phase 1 output (a --suggestions-only run deletes it) gathers it
+        # again, keeping what the later phases saved. It makes no LLM calls.
+        if should_run(None, bool(context.wpt_context)) or not context.metadata:
+            assembled = await run_context_assembly(
                 feature_id, self.config, self.ui
             )
-            if not context:
+            if not assembled:
                 raise WorkflowError("Phase 1: Context Assembly failed.")
+            if self.config.resume_from or self.config.resume:
+                for name in _LATER_PHASE_FIELDS:
+                    setattr(assembled, name, getattr(context, name))
+            context = assembled
 
             self._save_resume_state(context)
             self._save_wpt_checkout(context)
@@ -377,6 +415,16 @@ class WPTGenEngine:
             except ValueError as e:
                 self.ui.error(str(e))
                 raise WorkflowError(f"Directory inference failed: {e}") from e
+
+        # More spec sections for extraction, beyond the feature's own.
+        if self.config.expand_specs and should_run(
+            WorkflowPhase.REQUIREMENTS_EXTRACTION,
+            bool(context.requirements_xml),
+        ):
+            await run_spec_expansion(
+                context, self.config, self.llm, self.ui, self.jinja_env
+            )
+            self._save_resume_state(context)
 
         # Phase 2: Requirements Extraction
         if should_run(
@@ -422,6 +470,17 @@ class WPTGenEngine:
             )
         elif context.requirements_xml and not context.requirements:
             context.requirements = structured_requirements(context)
+
+        # Tests of the feature that aren't mapped to it, for the audit.
+        if self.config.find_related_tests and should_run(
+            WorkflowPhase.RELATED_TESTS, bool(context.related_test_search)
+        ):
+            context.related_test_search = await run_related_test_discovery(
+                context, self.config, self.llm, self.ui, self.jinja_env
+            )
+            context.audit_response = None
+            self._save_resume_state(context)
+            self._save_phase_artifacts(context, WorkflowPhase.RELATED_TESTS)
 
         # Phase 3: Coverage Audit
         if should_run(

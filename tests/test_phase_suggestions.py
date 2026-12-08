@@ -115,6 +115,13 @@ def test_record_audit_verdicts(tmp_path: Path) -> None:
         ("R3", "Error Scenarios", "UNCOVERED"),
     ]
 
+    assert context.audit_response is not None
+    context.audit_response = context.audit_response.replace(
+        "by idlharness", f"by {tmp_path}/api/idlharness"
+    )
+    record_audit_verdicts(context, tmp_path)
+    assert context.requirements[0]["tests"] == ["api/idlharness.window.js"]
+
 
 def test_build_test_suggestions(tmp_path: Path) -> None:
     """One suggestion per uncovered requirement, with its spec anchors."""
@@ -192,6 +199,27 @@ def test_audit_hints_prefer_tests_in_the_same_category(tmp_path: Path) -> None:
         [],
         None,
     )
+
+
+def test_audit_hints_target_directory_prefers_mapped_tests(
+    tmp_path: Path,
+) -> None:
+    """Related tests not mapped to the feature give the directory only when
+    no audited test is mapped."""
+    root = tmp_path / "wpt"
+    related = [str(root / "b/one.html"), str(root / "b/two.html")]
+    wpt_context = WPTContext(
+        test_contents={
+            str(root / "a/mapped.html"): "",
+            **dict.fromkeys(related, ""),
+        },
+        related_tests=related,
+    )
+    context = WorkflowContext(wpt_context=wpt_context)
+
+    assert audit_hints(None, context, root) == ([], "a")
+    del wpt_context.test_contents[str(root / "a/mapped.html")]
+    assert audit_hints(None, context, root) == ([], "b")
 
 
 def test_to_suggestion_xml() -> None:

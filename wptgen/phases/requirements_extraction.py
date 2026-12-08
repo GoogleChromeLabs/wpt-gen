@@ -14,7 +14,7 @@
 
 """Phase 2: Requirements Extraction - Identifying normative requirements."""
 
-import asyncio
+import html
 import re
 from pathlib import Path
 
@@ -24,11 +24,12 @@ from wptgen.config import Config
 from wptgen.context import slug_for_spec_url
 from wptgen.llm import LLMClient
 from wptgen.models import (
+    CSS_REQUIREMENT_CATEGORIES,
     REQUIREMENT_CATEGORIES,
     WorkflowContext,
-    WorkflowError,
     WorkflowPhase,
 )
+from wptgen.phases.suggestions import locate_quote
 from wptgen.phases.utils import (
     confirm_prompts,
     generate_safe,
@@ -37,9 +38,6 @@ from wptgen.phases.utils import (
 )
 from wptgen.ui import UIProvider
 from wptgen.utils import extract_xml_tag
-
-# Spec quotes shorter than this aren't used to spot repeated requirements.
-MIN_MERGE_QUOTE_CHARS = 40
 
 # Kept for backwards compatibility with any external callers; new code
 # should use `load_cached_requirements` from the shared module directly.
@@ -149,6 +147,53 @@ async def run_requirements_extraction(
     return requirements_xml
 
 
+_CONFLICT_RE = re.compile(
+    r"(?s)<description_conflict>(.*?)</description_conflict>"
+)
+
+
+def description_conflicts(
+    response: str, context: WorkflowContext
+) -> list[dict[str, str]]:
+    """The feature description's claims that the model found the spec
+    contradicts, each kept only if its spec quote is in the spec text."""
+    conflicts = []
+    for block in _CONFLICT_RE.findall(response):
+        claim = html.unescape((extract_xml_tag(block, "claim") or "").strip())
+        quote = html.unescape(
+            (extract_xml_tag(block, "spec_quote") or "").strip()
+        )
+        spec_url, _ = locate_quote(quote, context)
+        if claim and spec_url:
+            conflicts.append(
+                {"claim": claim, "spec_quote": quote, "spec_url": spec_url}
+            )
+    return conflicts
+
+
+# CSS specs: the CSS Working Group's drafts (not CSSOM, which defines
+# interfaces) and the W3C's CSS recommendations, such as CSS 2.
+_CSS_SPEC_RE = re.compile(
+    r"^https?://(drafts\.csswg\.org/(?!cssom)|www\.w3\.org/TR/css)",
+    re.IGNORECASE,
+)
+
+
+def requirement_categories(context: WorkflowContext) -> list[tuple[str, str]]:
+    """The categories to extract requirements in: CSS ones for a CSS feature.
+
+    A feature is CSS if all its compat data keys are, or, without keys, if all
+    the specs the run read are CSS specs.
+    """
+    keys = context.metadata.compat_features if context.metadata else []
+    if keys:
+        is_css = all(key.startswith("css.") for key in keys)
+    else:
+        urls = list(context.spec_contents or {})
+        is_css = bool(urls) and all(_CSS_SPEC_RE.match(url) for url in urls)
+    return CSS_REQUIREMENT_CATEGORIES if is_css else REQUIREMENT_CATEGORIES
+
+
 async def run_requirements_extraction_categorized(
     context: WorkflowContext,
     config: Config,
@@ -159,8 +204,9 @@ async def run_requirements_extraction_categorized(
 ) -> str | None:
     """Executes the Categorized Requirements Extraction phase.
 
-    Runs parallel LLM requests for each category (Existence, Errors, etc.) to
-    ensure better depth of coverage.
+    One request extracts the requirements in every category (Existence,
+    Errors, etc., or the CSS ones for a CSS feature), each under one
+    category, so the spec is sent once and no rule comes back twice.
 
     Args:
       context: The current workflow context.
@@ -179,6 +225,7 @@ async def run_requirements_extraction_categorized(
     assert context.feature_id is not None
 
     feature_id = context.feature_id
+    categories = requirement_categories(context)
     cache_file = cache_dir / f"{feature_id}__requirements.xml"
 
     requirements_xml = _load_cached_requirements(
@@ -187,173 +234,84 @@ async def run_requirements_extraction_categorized(
 
     if not requirements_xml:
         metadata = context.metadata
-        assert metadata is not None
-
-        prompts_to_confirm = []
-        category_prompts = []
-        category_system_prompts = []
-
-        for category_name, category_description in REQUIREMENT_CATEGORIES:
-            extraction_prompt = jinja_env.get_template(
-                "requirements_extraction_categorized.jinja"
-            ).render(
-                feature_name=metadata.name,
-                feature_description=metadata.description,
-                specs=context.spec_contents,
-                mdn_contents=context.mdn_contents,
-                explainer_contents=context.explainer_contents,
-            )
-            extraction_system_prompt = jinja_env.get_template(
-                "requirements_extraction_categorized_system.jinja"
-            ).render(
-                category_name=category_name,
-                category_description=category_description,
-                has_mdn=bool(context.mdn_contents),
-                has_explainer=bool(context.explainer_contents),
-            )
-            category_prompts.append(extraction_prompt)
-            category_system_prompts.append(extraction_system_prompt)
-            prompts_to_confirm.append(
-                (extraction_prompt, f"Requirements Extraction: {category_name}")
-            )
-
+        model = config.get_model_for_phase(
+            WorkflowPhase.REQUIREMENTS_EXTRACTION
+        )
+        extraction_prompt = jinja_env.get_template(
+            "requirements_extraction_categorized.jinja"
+        ).render(
+            feature_name=metadata.name,
+            feature_description=metadata.description,
+            specs=context.spec_contents,
+            mdn_contents=context.mdn_contents,
+            explainer_contents=context.explainer_contents,
+        )
+        extraction_system_prompt = jinja_env.get_template(
+            "requirements_extraction_categorized_system.jinja"
+        ).render(
+            categories=categories,
+            has_mdn=bool(context.mdn_contents),
+            has_explainer=bool(context.explainer_contents),
+            check_description=bool(metadata.description),
+        )
         await confirm_prompts(
-            prompts_to_confirm,
-            "Requirements Extraction (Categorized Parallel)",
+            [(extraction_prompt, "Requirements Extraction")],
+            "Requirements Extraction (Categorized)",
             llm,
             ui,
             config,
-            model=config.get_model_for_phase(
-                WorkflowPhase.REQUIREMENTS_EXTRACTION
-            ),
+            model=model,
+        )
+        response = await generate_safe(
+            extraction_prompt,
+            "Requirements Extraction",
+            llm,
+            ui,
+            config,
+            system_instruction=extraction_system_prompt,
+            model=model,
         )
 
-        async def extract_for_category(
-            category_name: str,
-            extraction_prompt: str,
-            extraction_system_prompt: str,
-        ) -> str | None:
-            return await generate_safe(
-                extraction_prompt,
-                f"Requirements Extraction: {category_name}",
-                llm,
-                ui,
-                config,
-                system_instruction=extraction_system_prompt,
-                model=config.get_model_for_phase(
-                    WorkflowPhase.REQUIREMENTS_EXTRACTION
-                ),
+        context.description_conflicts = description_conflicts(response, context)
+        for conflict in context.description_conflicts:
+            ui.warning(
+                "The feature description may contradict the spec: "
+                f'"{conflict["claim"]}". The spec says: '
+                f'"{conflict["spec_quote"]}" ({conflict["spec_url"]})'
             )
 
-        ui.info(f"Launching {len(REQUIREMENT_CATEGORIES)} parallel requests...")
-        total_tasks = len(REQUIREMENT_CATEGORIES)
-        completed_count = 0
+        rationale = extract_xml_tag(response, "rationale")
+        if rationale:
+            ui.info(f"Categories without requirements: {rationale.strip()}")
 
-        failed: list[str] = []
+        # In category order, so each category's requirements are numbered
+        # together.
+        names = [name for name, _ in categories]
 
-        async def wrap_with_progress(
-            name: str, extraction_prompt: str, extraction_system_prompt: str
-        ) -> str | None:
-            nonlocal completed_count
-            try:
-                res = await extract_for_category(
-                    name, extraction_prompt, extraction_system_prompt
-                )
-            except WorkflowError:
-                failed.append(name)
-                res = None
-            completed_count += 1
-            remaining = total_tasks - completed_count
-            progress.update(
-                description="Extracting requirements...",
-                outstanding=remaining if remaining > 0 else None,
-            )
-            progress.advance()
-            return res
+        def category_index(requirement: str) -> int:
+            name = (extract_xml_tag(requirement, "category") or "").strip()
+            return names.index(name) if name in names else len(names)
 
-        with ui.progress_indicator(
-            f"Extracting requirements... ({total_tasks} outstanding)",
-            total=total_tasks,
-        ) as progress:
-            responses = await asyncio.gather(
-                *[
-                    wrap_with_progress(cat[0], prompt, sys_prompt)
-                    for cat, prompt, sys_prompt in zip(
-                        REQUIREMENT_CATEGORIES,
-                        category_prompts,
-                        category_system_prompts,
-                        strict=True,
-                    )
-                ]
-            )
-
-        if failed:
-            names = ", ".join(sorted(failed))
-            raise WorkflowError(
-                f"Requirements extraction failed for categories: {names}."
-            )
-
-        all_requirements: list[str] = []
-        requirement_counter = 1
-        # Categories are extracted separately, so the same rule can come back
-        # under two of them. A repeated spec quote marks a repeat, unless the
-        # quote is too short to tell rules apart, such as a table row
-        # ("| defaultValue | 0 |") that several attributes share.
-        ids_by_quote: dict[str, str] = {}
-
-        for (name, _), response in zip(
-            REQUIREMENT_CATEGORIES, responses, strict=True
-        ):
-            if not response:
-                continue
-
-            # Extract individual <requirement> blocks.
-            new_reqs = re.findall(
+        requirements = sorted(
+            re.findall(
                 r"(<requirement\b[^>]*>.*?</requirement>)", response, re.DOTALL
-            )
-
-            if not new_reqs:
-                # If no requirements, look for a rationale.
-                rationale_match = re.search(
-                    r"<rationale>(.*?)</rationale>", response, re.DOTALL
-                )
-                if rationale_match:
-                    ui.info(
-                        f"No requirements found for category [{name}] "
-                        f"{rationale_match.group(1).strip()}"
-                    )
-                continue
-
-            for req in new_reqs:
-                quote = " ".join(
-                    (extract_xml_tag(req, "spec_quote") or "").split()
-                )
-                if len(quote) < MIN_MERGE_QUOTE_CHARS or "|" in quote:
-                    quote = ""
-                if quote in ids_by_quote:
-                    ui.info(
-                        f"Dropped a requirement from {name} that repeats "
-                        f"{ids_by_quote[quote]} (same spec quote)."
-                    )
-                    continue
-                if quote:
-                    ids_by_quote[quote] = f"R{requirement_counter}"
-                # Re-index requirements as they come out
-                re_indexed = re.sub(
-                    r'(<requirement[^>]*?)id="[^"]+"',
-                    f'\\1id="R{requirement_counter}"',
-                    req,
-                )
-                all_requirements.append(re_indexed)
-                requirement_counter += 1
-
-        if not all_requirements:
+            ),
+            key=category_index,
+        )
+        if not requirements:
             ui.error("No requirements extracted.")
             return None
 
         requirements_xml = (
             "<requirements_list>\n  "
-            + "\n  ".join(all_requirements)
+            + "\n  ".join(
+                re.sub(
+                    r'(<requirement[^>]*?)id="[^"]+"',
+                    f'\\1id="R{number}"',
+                    requirement,
+                )
+                for number, requirement in enumerate(requirements, start=1)
+            )
             + "\n</requirements_list>"
         )
 

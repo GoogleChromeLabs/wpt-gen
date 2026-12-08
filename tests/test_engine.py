@@ -23,7 +23,12 @@ from pytest_mock import MockerFixture
 
 from wptgen.config import Config
 from wptgen.engine import WPTGenEngine
-from wptgen.models import WorkflowContext, WorkflowError, WorkflowPhase
+from wptgen.models import (
+    FeatureMetadata,
+    WorkflowContext,
+    WorkflowError,
+    WorkflowPhase,
+)
 from wptgen.web_features_manifest import ResolvedManifest, WPTCheckout
 
 
@@ -429,11 +434,15 @@ def test_engine_hydrate_context(
     (Path(mock_config.state_dir) / "test_suggestions.json").write_text(
         '{"audit_response": "<test-audit/>"}', encoding="utf-8"
     )
+    (Path(mock_config.state_dir) / "related_tests.json").write_text(
+        '{"terms": ["x"]}', encoding="utf-8"
+    )
 
     engine = WPTGenEngine(mock_config, ui_mock)
     context = engine._hydrate_context("mock_feature")
 
     assert context.requirements_xml == "<test-reqs/>"
+    assert context.related_test_search == {"terms": ["x"]}
     assert context.audit_response == "<test-audit/>"
     assert context.feature_id == "mock_feature"
 
@@ -451,7 +460,9 @@ async def test_engine_resume_from_generation(
     # create dummy WPTGenEngine and mock out hydrate context
     engine = WPTGenEngine(mock_config, ui_mock)
     mock_context = WorkflowContext(
-        feature_id="mock_feature", generated_tests=[]
+        feature_id="mock_feature",
+        metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
+        generated_tests=[],
     )
 
     mocker.patch.object(engine, "_hydrate_context", return_value=mock_context)
@@ -837,3 +848,43 @@ async def test_fail_on_flagged(
     else:
         await engine._run_async_workflow("feat-id")
     mapping.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_resume_gathers_missing_context(
+    engine: WPTGenEngine, mocker: MockerFixture
+) -> None:
+    """Resuming from state without Phase 1 output (a --suggestions-only run
+    deletes it) gathers the context again and keeps the saved plan."""
+    engine.config.resume_from = WorkflowPhase.GENERATION
+    saved = WorkflowContext(
+        feature_id="feat-id",
+        audit_response="audit",
+        related_test_search={"terms": ["x"]},
+        test_suggestions=[{"requirement_id": "R1"}],
+        test_plan={"entries": [{"file": "a.html", "covers": ["R1"]}]},
+    )
+    mocker.patch.object(engine, "_hydrate_context", return_value=saved)
+    assembled = WorkflowContext(
+        feature_id="feat-id",
+        metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
+    )
+    assembly = mocker.patch(
+        "wptgen.engine.run_context_assembly", return_value=assembled
+    )
+    extraction = mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized"
+    )
+    generation = mocker.patch(
+        "wptgen.engine.run_test_generation", return_value=[]
+    )
+
+    await engine._run_async_workflow("feat-id")
+
+    assembly.assert_called_once()
+    extraction.assert_not_called()
+    context = generation.call_args.args[0]
+    assert context.metadata is not None
+    assert context.test_plan == saved.test_plan
+    assert context.audit_response == "audit"
+    assert context.related_test_search == {"terms": ["x"]}
