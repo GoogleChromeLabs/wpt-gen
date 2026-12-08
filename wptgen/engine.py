@@ -265,6 +265,12 @@ class WPTGenEngine:
         with open(checkout_file, "w", encoding="utf-8") as f:
             json.dump(context.web_features_manifest.to_dict(), f, indent=2)
 
+    def _save_web_features_ref(self) -> None:
+        """Records the web-features git ref the run read feature data from."""
+        ref_file = self._state_dir() / "web_features_ref.json"
+        with open(ref_file, "w", encoding="utf-8") as f:
+            json.dump({"ref": self.config.web_features_ref}, f, indent=2)
+
     def _build_test_suggestions(self, context: WorkflowContext) -> None:
         """Records the audit's verdicts on the requirements, and builds one
         suggestion per uncovered requirement from them."""
@@ -404,6 +410,7 @@ class WPTGenEngine:
 
             self._save_resume_state(context)
             self._save_wpt_checkout(context)
+            self._save_web_features_ref()
 
         if not self.config.output_dir and not disable_directory_inference:
             from wptgen.utils import determine_output_directory
