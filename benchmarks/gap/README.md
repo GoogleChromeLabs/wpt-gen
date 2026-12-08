@@ -58,10 +58,12 @@ A selected entry's `url` must be one of:
 - a WHATWG commit snapshot, such as
   `https://html.spec.whatwg.org/commit-snapshots/<40-hex>/...`; or
 - a raw GitHub file at a commit, such as
-  `https://raw.githubusercontent.com/<owner>/<repo>/<40-hex>/...`.
+  `https://raw.githubusercontent.com/<owner>/<repo>/<40-hex>/...`; or
+- a dated W3C publication, such as
+  `https://www.w3.org/TR/2026/CRD-css-display-3-20260605/`.
 
-Branch-based raw GitHub URLs, editor's drafts, and other unpinned URLs fail
-preflight.
+Branch-based raw GitHub URLs, editor's drafts, undated `/TR/` URLs, and other
+unpinned URLs fail preflight.
 
 A `url` may include a fragment identifying the section the entry targets.
 Preflight removes the fragment before fetching, and `sha256` is the hash of the

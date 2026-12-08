@@ -36,6 +36,8 @@ GIT_TIMEOUT_SECONDS = 30
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _WHATWG_SNAPSHOT_RE = re.compile(r"/commit-snapshots/[0-9a-f]{40}(?:/|$)")
 _RAW_GITHUB_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# A W3C publication's dated URL, such as /TR/2026/CRD-css-display-3-20260605/.
+_W3C_DATED_TR_RE = re.compile(r"^/TR/\d{4}/[A-Z]+-[A-Za-z0-9.-]+-\d{8}/")
 
 
 def _fetch_url(url: str) -> bytes:
@@ -66,6 +68,9 @@ def _is_pinned_spec_url(url: str) -> bool:
     if (
         hostname == "spec.whatwg.org" or hostname.endswith(".spec.whatwg.org")
     ) and _WHATWG_SNAPSHOT_RE.search(parsed.path):
+        return True
+
+    if hostname == "www.w3.org" and _W3C_DATED_TR_RE.match(parsed.path):
         return True
 
     if hostname == "raw.githubusercontent.com":
