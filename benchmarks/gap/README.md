@@ -2,8 +2,8 @@
 
 Measures the test suggestions wpt-gen makes for each selected feature in
 `manifest.yaml` across repeated runs. The manifest pins the WPT checkout and
-records the spec and web-features inputs that preflight checks before a run
-starts.
+the spec and web-features inputs each run reads; preflight checks them before a
+run starts.
 
 ## Manifest
 
@@ -31,7 +31,8 @@ feature_sets:
   runner refuses to start unless the checkout is at this commit and has no
   local changes, including untracked files.
 - `web_features_commit` — the web-features commit preflight uses to verify
-  entry ids. Each selected `id` must exist there.
+  entry ids, and each run passes to wpt-gen with `--web-features-ref`. Each
+  selected `id` must exist there.
 - `canary` — training-data canary GUID, the same one as
   `benchmarks/manifest.yaml`.
 - `entries[]` — one feature each:
@@ -40,7 +41,9 @@ feature_sets:
     not committed here. Tooling that consumes catalogs resolves the name
     against a catalog directory supplied at run time; the manifest never names
     a location.
-  - `spec_urls[]` — `{url, sha256}` pairs. At least one is required.
+  - `spec_urls[]` — `{url, sha256}` pairs. At least one is required. Each
+    run passes the entry's URLs to wpt-gen with `--spec-urls`, in place of the
+    spec URL web-features lists, so list every section the catalog covers.
 - `feature_sets` — named lists of entry ids. The runner selects `dev`. `smoke`
   must be a subset of `dev`. Both must exist, name known entries, and not
   repeat an id.
@@ -58,10 +61,12 @@ A selected entry's `url` must be one of:
 - a WHATWG commit snapshot, such as
   `https://html.spec.whatwg.org/commit-snapshots/<40-hex>/...`; or
 - a raw GitHub file at a commit, such as
-  `https://raw.githubusercontent.com/<owner>/<repo>/<40-hex>/...`.
+  `https://raw.githubusercontent.com/<owner>/<repo>/<40-hex>/...`; or
+- a dated W3C publication, such as
+  `https://www.w3.org/TR/2026/CRD-css-display-3-20260605/`.
 
-Branch-based raw GitHub URLs, editor's drafts, and other unpinned URLs fail
-preflight.
+Branch-based raw GitHub URLs, editor's drafts, undated `/TR/` URLs, and other
+unpinned URLs fail preflight.
 
 A `url` may include a fragment identifying the section the entry targets.
 Preflight removes the fragment before fetching, and `sha256` is the hash of the

@@ -123,57 +123,57 @@ def test_load_config_spec_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.spec_urls == spec_urls
 
 
-    def test_load_config_web_features_ref_default(
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Test the web-features ref defaults to main."""
-        monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+def test_load_config_web_features_ref_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test the web-features ref defaults to main."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
 
-        config = load_config(config_path="non_existent_dummy.yaml")
+    config = load_config(config_path="non_existent_dummy.yaml")
 
-        assert config.web_features_ref == "main"
-
-
-    def test_load_config_web_features_ref_from_yaml(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """Test that web_features_ref is read from the config file."""
-        monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
-        config_file = tmp_path / "wpt-gen.yml"
-        config_file.write_text("web_features_ref: abc123", encoding="utf-8")
-
-        config = load_config(config_path=str(config_file))
-
-        assert config.web_features_ref == "abc123"
+    assert config.web_features_ref == "main"
 
 
-    def test_load_config_web_features_ref_override_wins(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """Test that the CLI override beats the config file value."""
-        monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
-        config_file = tmp_path / "wpt-gen.yml"
-        config_file.write_text("web_features_ref: abc123", encoding="utf-8")
+def test_load_config_web_features_ref_from_yaml(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test that web_features_ref is read from the config file."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text("web_features_ref: abc123", encoding="utf-8")
 
-        config = load_config(
-            config_path=str(config_file), web_features_ref_override="def456"
-        )
+    config = load_config(config_path=str(config_file))
 
-        assert config.web_features_ref == "def456"
+    assert config.web_features_ref == "abc123"
 
 
-    @pytest.mark.parametrize("blank", ["", "   "])
-    def test_load_config_web_features_ref_blank_falls_back_to_main(
-        blank: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """Test that blank refs fall back to main."""
-        monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
-        config_file = tmp_path / "wpt-gen.yml"
-        config_file.write_text(f'web_features_ref: "{blank}"', encoding="utf-8")
+def test_load_config_web_features_ref_override_wins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test that the CLI override beats the config file value."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text("web_features_ref: abc123", encoding="utf-8")
 
-        config = load_config(config_path=str(config_file))
+    config = load_config(
+        config_path=str(config_file), web_features_ref_override="def456"
+    )
 
-        assert config.web_features_ref == "main"
+    assert config.web_features_ref == "def456"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_load_config_web_features_ref_blank_falls_back_to_main(
+    blank: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test that blank refs fall back to main."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text(f'web_features_ref: "{blank}"', encoding="utf-8")
+
+    config = load_config(config_path=str(config_file))
+
+    assert config.web_features_ref == "main"
 
 
 def test_load_config_output_dir(

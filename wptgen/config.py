@@ -392,7 +392,8 @@ def load_config(
     )
     web_features_ref = (
         raw_web_features_ref.strip()
-        if isinstance(raw_web_features_ref, str) and raw_web_features_ref.strip()
+        if isinstance(raw_web_features_ref, str)
+        and raw_web_features_ref.strip()
         else "main"
     )
     chromestatus = chromestatus_override or yaml_data.get("chromestatus", False)

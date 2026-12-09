@@ -82,7 +82,8 @@ def _validate_web_features_ref(ref: str) -> str:
     """Validates a web-features git ref used in a raw.githubusercontent URL."""
     if not isinstance(ref, str) or not ref or ref.strip() != ref:
         raise ValueError(
-            "web-features ref must be a non-empty string without surrounding whitespace"
+            "web-features ref must be a non-empty string without surrounding "
+            "whitespace"
         )
     if (
         not _WEB_FEATURES_REF_RE.fullmatch(ref)

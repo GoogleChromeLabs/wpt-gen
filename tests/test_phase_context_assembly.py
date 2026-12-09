@@ -110,6 +110,7 @@ async def test_run_context_assembly_success(
         "feat-id", draft=mock_config.draft, ref=mock_config.web_features_ref
     )
 
+
 @pytest.mark.asyncio
 async def test_run_context_assembly_with_mdn(
     mock_config: Config, mock_ui: MagicMock, mocker: MockerFixture

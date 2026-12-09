@@ -91,6 +91,19 @@ def test_check_spec_urls_accepts_raw_github_commit() -> None:
     assert fetched == [url.split("#", 1)[0]]
 
 
+def test_check_spec_urls_accepts_dated_w3c_publication() -> None:
+    url = "https://www.w3.org/TR/2026/CRD-css-display-3-20260605/#inner-model"
+    fetched: list[str] = []
+
+    def fetch(candidate: str) -> bytes:
+        fetched.append(candidate)
+        return SPEC_BYTES
+
+    gap_preflight.check_spec_urls(_entry(url=url), fetch=fetch)
+
+    assert fetched == [url.split("#", 1)[0]]
+
+
 def test_check_spec_urls_rejects_hash_mismatch() -> None:
     expected = "0" * 64
 
@@ -109,6 +122,7 @@ def test_check_spec_urls_rejects_hash_mismatch() -> None:
         "https://html.spec.whatwg.org/#animation-frames",
         "https://raw.githubusercontent.com/w3c/csswg-drafts/main/foo.bs",
         "https://drafts.csswg.org/css-display-3/#inner-model",
+        "https://www.w3.org/TR/css-display-3/#inner-model",
         "<pinned Web Audio URL>#AudioListener",
     ],
 )
