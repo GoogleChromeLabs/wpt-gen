@@ -40,6 +40,7 @@ MECHANICAL_CHECKS = (
     "injected_batch_non_empty",
     "partitioned_audit_loses_no_rows",
     "every_spec_quote_located",
+    "catalog_matches_checkout",
 )
 
 

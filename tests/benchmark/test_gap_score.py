@@ -18,7 +18,17 @@ import json
 from pathlib import Path
 from typing import Any
 
-from benchmark.gap_score_report import build_report_markdown, write_score
+from benchmark.gap_matcher import (
+    CatalogScore,
+    CoveredCount,
+    MatchCount,
+    TotalCount,
+)
+from benchmark.gap_score_report import (
+    build_report_markdown,
+    catalog_section,
+    write_score,
+)
 from benchmark.gap_scoring import GapScoreSummary
 
 
@@ -85,3 +95,102 @@ def test_build_report_markdown_uses_na_for_absent_values() -> None:
 def test_absent_summary_defaults_are_reportable() -> None:
     assert _absent_summary().verdict_flip_rate is None
     assert _absent_summary().mechanical_failures is None
+
+
+def _catalog_score() -> CatalogScore:
+    return CatalogScore(
+        gap=MatchCount(4, 4),
+        partial=MatchCount(3, 6),
+        covered=CoveredCount(20, 6, 6),
+        untestable=TotalCount(1),
+        judge_only=["judge-only-id"],
+        validation_problems=["raw problem text"],
+        gap_matched_ids={"gap-id"},
+        partial_matched_ids={"partial-id"},
+        covered_matched_ids={"covered-id"},
+        covered_suggestion_ids={"R1"},
+    )
+
+
+def test_catalog_section_is_aggregate_only(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    artifact = out / "runs" / "foo" / "rep-0" / "catalog_matches.json"
+
+    section = catalog_section(
+        out, _catalog_score(), ["raw problem text"], [artifact]
+    )
+
+    assert section == {
+        "validation": {"ok": False, "failures": 1},
+        "artifacts": ["runs/foo/rep-0/catalog_matches.json"],
+        "gap": {"matched": 4, "total": 4},
+        "partial": {"matched": 3, "total": 6},
+        "covered": {
+            "suggestions": 20,
+            "behaviors_matched": 6,
+            "behaviors_total": 6,
+        },
+        "untestable": {"total": 1},
+    }
+    serialized = json.dumps(section)
+    for sentinel in [
+        "judge-only-id",
+        "gap-id",
+        "covered-id",
+        "raw problem text",
+    ]:
+        assert sentinel not in serialized
+
+
+def test_catalog_section_without_a_catalog_omits_counts(
+    tmp_path: Path,
+) -> None:
+    section = catalog_section(tmp_path / "out", None, ["missing"], [])
+
+    assert section == {
+        "validation": {"ok": False, "failures": 1},
+        "artifacts": [],
+    }
+
+
+def _catalog_report(validation_failures: int = 0) -> dict[str, Any]:
+    return {
+        "summary": {"mechanical_failures": 0},
+        "flip_rates": {"overall": 0.0, "by_entry": {}},
+        "entries": [
+            {
+                "id": "audiolistener",
+                "flip_rate": 0.0,
+                "catalog": {
+                    "gap": {"matched": 4, "total": 4},
+                    "partial": {"matched": 3, "total": 6},
+                    "covered": {
+                        "suggestions": 20,
+                        "behaviors_matched": 6,
+                        "behaviors_total": 6,
+                    },
+                    "untestable": {"total": 1},
+                    "validation": {
+                        "ok": validation_failures == 0,
+                        "failures": validation_failures,
+                    },
+                    "artifacts": [
+                        "runs/audiolistener/rep-0/catalog_matches.json"
+                    ],
+                },
+            }
+        ],
+    }
+
+
+def test_build_report_markdown_renders_catalog_match() -> None:
+    report = build_report_markdown(_catalog_report())
+
+    assert "## Catalog match" in report
+    assert "| audiolistener | 4/4 | 3/6 | 20 | ok |" in report
+
+
+def test_build_report_markdown_reports_catalog_validation_failures() -> None:
+    report = build_report_markdown(_catalog_report(validation_failures=2))
+
+    assert "| audiolistener | 4/4 | 3/6 | 20 | failed (2) |" in report
