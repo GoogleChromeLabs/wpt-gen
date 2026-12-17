@@ -491,6 +491,7 @@ def test_load_config_resolves_wpt_path(
     """A relative or `~` wpt_path, from the YAML or --wpt-dir, is resolved."""
     monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     config_file = tmp_path / "wpt-gen.yml"
     config_file.write_text("wpt_path: src/wpt\n", encoding="utf-8")
