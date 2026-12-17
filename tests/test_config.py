@@ -485,6 +485,23 @@ def test_load_config_audit_partition_size_validation(
         )
 
 
+def test_load_config_resolves_wpt_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A relative or `~` wpt_path, from the YAML or --wpt-dir, is resolved."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text("wpt_path: src/wpt\n", encoding="utf-8")
+
+    config = load_config(config_path=str(config_file))
+    assert config.wpt_path == str(tmp_path.resolve() / "src" / "wpt")
+
+    config = load_config(config_path=str(config_file), wpt_dir_override="~/wpt")
+    assert config.wpt_path == str(tmp_path.resolve() / "wpt")
+
+
 def test_load_config_commands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

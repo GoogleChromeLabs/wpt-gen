@@ -457,7 +457,14 @@ def load_config(
                 f"Required when using the '{active_provider}' provider."
             )
 
-    wpt_path = wpt_dir_override or yaml_data.get("wpt_path", WPT_DEFAULT_PATH)
+    wpt_path_raw = wpt_dir_override or yaml_data.get(
+        "wpt_path", WPT_DEFAULT_PATH
+    )
+    # Resolved here so every user of `wpt_path` gets the same absolute path,
+    # whatever folder wpt-gen runs in afterwards.
+    wpt_path = (
+        str(Path(wpt_path_raw).expanduser().resolve()) if wpt_path_raw else None
+    )
     command_cwd = yaml_data.get("command_cwd")
     if command_cwd is not None and not isinstance(command_cwd, str):
         raise ValueError(
