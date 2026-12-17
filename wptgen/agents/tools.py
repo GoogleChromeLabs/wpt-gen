@@ -26,6 +26,7 @@ from typing import Any
 
 from google.adk.tools.function_tool import FunctionTool
 
+from wptgen.config import WptCommands, expand_command
 from wptgen.context import fetch_and_extract_text, find_feature_tests
 from wptgen.lint_ext import check_file as run_lint_ext_checks
 from wptgen.ui import UIProvider
@@ -172,11 +173,19 @@ def _log_status(log_path: str) -> str | None:
     return "pass"
 
 
-WPT_LINT_TIMEOUT_SECONDS = 15
-WPT_RUN_TIMEOUT_SECONDS = 60
 WPT_GREP_TIMEOUT_SECONDS = 15
 MAX_FILE_READ_BYTES = 5 * 1024 * 1024  # 5MB
 MAX_FILE_WRITE_BYTES = 5 * 1024 * 1024  # 5MB
+
+
+def _command_values(wpt_path: Path, rel_path: str) -> dict[str, str]:
+    """The placeholders a configured test or lint command may use."""
+    root = wpt_path.resolve()
+    return {
+        "wpt_path": str(root),
+        "test_path": rel_path,
+        "abs_test_path": str(root / rel_path),
+    }
 
 
 def _validate_safe_path(target_path: Path, wpt_root: Path) -> Path:
@@ -223,6 +232,7 @@ def create_agent_tools(
     channel: str,
     include_run_tool: bool = True,
     omit_search_feature_tests: bool = False,
+    commands: WptCommands | None = None,
 ) -> list[FunctionTool]:
     """Creates a suite of strictly validated tools for the ADK agent.
 
@@ -236,6 +246,7 @@ def create_agent_tools(
         browser: The browser to use for testing.
         channel: The browser channel.
         include_run_tool: Whether to include the run_wpt_test tool.
+        commands: The configured test and lint commands and timeouts, if any.
 
     Returns:
         A list of ADK `FunctionTool` objects.
@@ -243,6 +254,7 @@ def create_agent_tools(
     # Tools compare resolved paths against the root, so it must be absolute
     # even when the config gives a relative `wpt_path`.
     wpt_path = wpt_path.resolve()
+    commands = commands or WptCommands()
 
     def read_file(
         file_path: str,
@@ -514,13 +526,22 @@ def create_agent_tools(
 
             rel_path = target.relative_to(wpt_path).as_posix()
 
+            if commands.lint_command:
+                cmd = expand_command(
+                    commands.lint_command, _command_values(wpt_path, rel_path)
+                )
+                cwd = commands.cwd
+            else:
+                cmd = ["./wpt", "lint", f"./{rel_path}"]
+                cwd = str(wpt_path)
+
             try:
                 result = subprocess.run(
-                    ["./wpt", "lint", f"./{rel_path}"],
-                    cwd=str(wpt_path),
+                    cmd,
+                    cwd=cwd,
                     capture_output=True,
                     text=True,
-                    timeout=WPT_LINT_TIMEOUT_SECONDS,
+                    timeout=commands.lint_timeout,
                 )
             except subprocess.TimeoutExpired as e:
                 return {
@@ -607,30 +628,41 @@ def create_agent_tools(
                 log_path = f.name
 
             try:
-                cmd = [
-                    "./wpt",
-                    "run",
-                    "--channel",
-                    channel,
-                ]
-                if headless:
-                    cmd.append("--headless")
-                cmd.extend(
-                    [
-                        "--log-raw",
-                        log_path,
-                        browser,
-                        f"./{rel_path}",
+                if commands.test_command:
+                    cmd = expand_command(
+                        commands.test_command,
+                        {
+                            **_command_values(wpt_path, rel_path),
+                            "log_path": log_path,
+                        },
+                    )
+                    cwd = commands.cwd
+                else:
+                    cmd = [
+                        "./wpt",
+                        "run",
+                        "--channel",
+                        channel,
                     ]
-                )
+                    if headless:
+                        cmd.append("--headless")
+                    cmd.extend(
+                        [
+                            "--log-raw",
+                            log_path,
+                            browser,
+                            f"./{rel_path}",
+                        ]
+                    )
+                    cwd = str(wpt_path)
 
                 try:
                     result = subprocess.run(
                         cmd,
-                        cwd=str(wpt_path),
+                        cwd=cwd,
                         capture_output=True,
                         text=True,
-                        timeout=WPT_RUN_TIMEOUT_SECONDS,
+                        timeout=commands.test_timeout,
                     )
                 except subprocess.TimeoutExpired as e:
                     partial_stdout = (

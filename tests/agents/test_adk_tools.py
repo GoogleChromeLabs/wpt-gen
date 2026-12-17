@@ -29,7 +29,7 @@ from wptgen.agents.tools import (
     _validate_safe_path,
     create_agent_tools,
 )
-from wptgen.config import Config
+from wptgen.config import Config, WptCommands
 from wptgen.ui import UIProvider
 
 
@@ -511,6 +511,88 @@ def test_agent_tools_run_wpt_test_reads_results_from_log(
     assert tool.func(str(test_file))["status"] == "error"
 
 
+def test_agent_tools_run_wpt_test_with_configured_command(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """A configured runner gets its placeholders, folder and timeout."""
+    wpt_root = tmp_path / "wpt"
+    (wpt_root / "dom").mkdir(parents=True)
+    test_file = wpt_root / "dom" / "test.html"
+    test_file.touch()
+    commands = WptCommands(
+        test_command=["runner", "--log-raw={log_path}", "wpt/{test_path}"],
+        cwd=str(tmp_path),
+        test_timeout=180,
+    )
+    tools = create_agent_tools(
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        commands=commands,
+    )
+    tool = next(t for t in tools if t.name == "run_wpt_test")
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        events = [
+            {
+                "action": "test_status",
+                "test": "/dom/test.html",
+                "subtest": "s1",
+                "status": "FAIL",
+                "expected": "FAIL",
+            },
+            {"action": "test_end", "test": "/dom/test.html", "status": "OK"},
+        ]
+        log = Path(cmd[1].removeprefix("--log-raw="))
+        log.write_text("\n".join(json.dumps(e) for e in events))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run", side_effect=fake_run
+    )
+    assert tool.func(str(test_file))["status"] == "failed"
+    args, kwargs = mock_run.call_args
+    assert args[0][0] == "runner"
+    assert args[0][2] == "wpt/dom/test.html"
+    assert (kwargs["cwd"], kwargs["timeout"]) == (str(tmp_path), 180)
+
+
+def test_agent_tools_run_wpt_lint_with_configured_command(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """A configured linter gets its placeholders, folder and timeout."""
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    test_file = wpt_root / "test.html"
+    test_file.touch()
+    commands = WptCommands(
+        lint_command=["lint", "--repo-root={wpt_path}", "{abs_test_path}"],
+        lint_timeout=30,
+    )
+    tools = create_agent_tools(
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        commands=commands,
+    )
+    tool = next(t for t in tools if t.name == "run_wpt_lint")
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run",
+        return_value=MagicMock(
+            returncode=1, stdout="test.html: bad", stderr=""
+        ),
+    )
+
+    result = tool.func(str(test_file))
+    assert result == {"status": "failed", "lint_output": "test.html: bad\n"}
+    args, kwargs = mock_run.call_args
+    root = wpt_root.resolve()
+    assert args[0] == ["lint", f"--repo-root={root}", str(root / "test.html")]
+    assert (kwargs["cwd"], kwargs["timeout"]) == (None, 30)
+
+
 def test_agent_tools_search_feature_tests(tmp_path: Path, mocker: Any) -> None:
     wpt_root = tmp_path / "wpt"
     wpt_root.mkdir()
@@ -715,6 +797,7 @@ def test_agent_tools_run_wpt_lint_flag_injection(
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
     assert args[0] == ["./wpt", "lint", "./--dummy-flag.html"]
+    assert (kwargs["cwd"], kwargs["timeout"]) == (str(wpt_root.resolve()), 15)
 
 
 def test_agent_tools_run_wpt_test_flag_injection(
@@ -744,3 +827,6 @@ def test_agent_tools_run_wpt_test_flag_injection(
     # '--log-raw', ..., 'chrome', './--dummy-flag.html']
     assert args[0][-1] == "./--dummy-flag.html"
     assert args[0][0:2] == ["./wpt", "run"]
+    assert args[0][2:6] == ["--channel", "canary", "--headless", "--log-raw"]
+    assert args[0][7:] == ["chrome", "./--dummy-flag.html"]
+    assert (kwargs["cwd"], kwargs["timeout"]) == (str(wpt_root.resolve()), 60)
