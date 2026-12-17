@@ -75,6 +75,8 @@ def _parse_test_results(log_path: str) -> dict[str, str]:
         for line in f:
             try:
                 event = json.loads(line)
+                if not isinstance(event, dict):
+                    continue
                 test_id = event.get("test")
                 if not test_id:
                     continue
@@ -92,6 +94,7 @@ def _parse_test_results(log_path: str) -> dict[str, str]:
                         "TIMEOUT",
                         "CRASH",
                         "PRECONDITION_FAILED",
+                        "NOTRUN",
                     ):
                         subtest_name = event.get("subtest", "unknown")
                         msg = event.get("message", "No message")
@@ -99,7 +102,13 @@ def _parse_test_results(log_path: str) -> dict[str, str]:
                             f"Subtest '{subtest_name}': {status} - {msg}"
                         )
                 elif action == "test_end":
-                    if status in ("FAIL", "ERROR", "TIMEOUT", "CRASH"):
+                    if status in (
+                        "FAIL",
+                        "ERROR",
+                        "TIMEOUT",
+                        "CRASH",
+                        "PRECONDITION_FAILED",
+                    ):
                         msg = (
                             event.get("message")
                             or event.get("expected")
@@ -116,6 +125,51 @@ def _parse_test_results(log_path: str) -> dict[str, str]:
             failing_tests[test_id] = "\n".join(messages)
 
     return failing_tests
+
+
+def _log_status(log_path: str) -> str | None:
+    """Sums up a raw log: `pass`, `fail`, `error`, `skip` if every test was
+    skipped, or None if it has no tests.
+
+    Runners exit 0 when failures match their expected results, such as
+    Chromium's `-expected.txt` baselines, so only the log says what failed.
+    """
+    statuses: dict[str, list[str | None]] = {}
+    if not os.path.exists(log_path):
+        return None
+    with open(log_path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            test_id = event.get("test")
+            action = event.get("action")
+            if not test_id or action not in (
+                "test_start",
+                "test_status",
+                "test_end",
+            ):
+                continue
+            test = statuses.setdefault(test_id, [None])
+            if action == "test_status":
+                test.append(event.get("status"))
+            elif action == "test_end":
+                test[0] = event.get("status")
+    if not statuses:
+        return None
+    if all(test[0] == "SKIP" for test in statuses.values()):
+        return "skip"
+    all_statuses = [s for test in statuses.values() for s in test]
+    if any(
+        s in ("ERROR", "TIMEOUT", "CRASH", "NOTRUN", None) for s in all_statuses
+    ):
+        return "error"
+    if any(s in ("FAIL", "PRECONDITION_FAILED") for s in all_statuses):
+        return "fail"
+    return "pass"
 
 
 WPT_LINT_TIMEOUT_SECONDS = 15
@@ -607,7 +661,18 @@ def create_agent_tools(
 
                 output_log = f"{result.stdout}\n{result.stderr}".strip()
 
-                if result.returncode == 0:
+                # The exit code only shows whether the runner crashed.
+                status = _log_status(log_path)
+                if status == "skip":
+                    return {
+                        "status": "error",
+                        "error": "The runner skipped the test, so it "
+                        "didn't run.",
+                        "output": output_log,
+                    }
+                if status == "pass" or (
+                    status is None and result.returncode == 0
+                ):
                     return {
                         "status": "success",
                         "message": "All assertions passed.",

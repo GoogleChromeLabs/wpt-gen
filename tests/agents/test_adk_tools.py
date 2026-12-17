@@ -442,6 +442,75 @@ def test_agent_tools_with_relative_wpt_path(
     assert mock_run.call_args.args[0][-1] == "./test.html"
 
 
+def test_agent_tools_run_wpt_test_reads_results_from_log(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """Failures matched by expected results still fail, whatever the exit."""
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    test_file = wpt_root / "test.html"
+    test_file.touch()
+    tools = create_agent_tools(
+        wpt_root, MagicMock(spec=UIProvider), "chrome", "canary"
+    )
+    tool = next(t for t in tools if t.name == "run_wpt_test")
+    run: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        log = Path(cmd[cmd.index("--log-raw") + 1])
+        log.write_text("\n".join(json.dumps(e) for e in run["events"]))
+        return MagicMock(returncode=run["returncode"], stdout="", stderr="")
+
+    mocker.patch("wptgen.agents.tools.subprocess.run", side_effect=fake_run)
+    run["returncode"] = 0
+    run["events"] = [
+        {
+            "action": "test_status",
+            "test": "/test.html",
+            "subtest": "s1",
+            "status": "FAIL",
+            "expected": "FAIL",
+            "message": "assert_equals",
+        },
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    result = tool.func(str(test_file))
+    assert result["status"] == "failed"
+    assert "assert_equals" in result["failing_tests"]["/test.html"]
+
+    run["returncode"] = 1
+    run["events"] = [
+        {"action": "test_status", "test": "/test.html", "status": "PASS"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    assert tool.func(str(test_file))["status"] == "success"
+
+    run["returncode"] = 0
+    run["events"] = [
+        {
+            "action": "test_status",
+            "test": "/test.html",
+            "subtest": "s2",
+            "status": "NOTRUN",
+        },
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    result = tool.func(str(test_file))
+    assert result["status"] == "failed"
+    assert "NOTRUN" in result["failing_tests"]["/test.html"]
+
+    run["events"] = [
+        {"action": "test_end", "test": "/test.html", "status": "SKIP"}
+    ]
+    result = tool.func(str(test_file))
+    assert result["status"] == "error"
+    assert "skipped" in result["error"]
+
+    run["returncode"] = 1
+    run["events"] = []
+    assert tool.func(str(test_file))["status"] == "error"
+
+
 def test_agent_tools_search_feature_tests(tmp_path: Path, mocker: Any) -> None:
     wpt_root = tmp_path / "wpt"
     wpt_root.mkdir()
