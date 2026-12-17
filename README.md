@@ -150,6 +150,17 @@ phase_model_mapping:
   generation: lightweight
 ```
 
+By default, tests run and lint with WPT's own `./wpt run` and `./wpt lint` in `wpt_path`. To configure these commands, use these options:
+
+| Setting | Description |
+| :--- | :--- |
+| `test_command` | Command that runs one test, as a list of arguments. It must write a raw (mozlog) log to `{log_path}`. wpt-gen reads the results from that file and reports an error if the runner doesn't write it. |
+| `lint_command` | Command that lints one test, as a list of arguments. |
+| `command_cwd` | Folder the two commands run in. Defaults to the current folder. |
+| `test_timeout` / `lint_timeout` | Defaults: 60 and 15. |
+
+The commands may use `{wpt_path}`, `{test_path}` (relative to `wpt_path`) and `{abs_test_path}`; `test_command` also takes `{log_path}`. Relative paths are relative to the current folder.
+
 ### 3. Managing Configuration via CLI
 You can use the built-in `config` command group to view or modify your settings without opening the YAML file manually.
 
@@ -236,6 +247,21 @@ wpt-gen chromestatus <feature_id>
 *   `wpt-gen list-models`: Display the configured LLM models for the active provider.
 *   `wpt-gen version`: Print the version of wpt-gen.
 
+## Running Inside a Chromium Checkout
+
+WPT-Gen can write and run tests in Chromium's copy of WPT with Chromium's own tools. Run it from `chromium/src` with this `wpt-gen.yml`:
+
+```yaml
+wpt_path: third_party/blink/web_tests/external/wpt
+test_timeout: 180
+lint_timeout: 30
+test_command: ["vpython3", "third_party/blink/tools/run_wpt_tests.py", "-t", "Default", "-p", "headless_shell", "--no-show-results", "--no-retry-failures", "--ignore-default-expectations", "--skipped=ignore", "--log-raw={log_path}", "external/wpt/{test_path}"]
+lint_command: ["vpython3", "third_party/wpt_tools/src/wpt", "--venv=third_party/wpt_tools/src", "--skip-venv-setup", "lint", "--repo-root={wpt_path}", "--ignore-glob=*-expected.txt", "--ignore-glob=*.ini", "--ignore-glob=*DIR_METADATA", "--ignore-glob=*OWNERS", "--ignore-glob=config.tmpl.json", "{abs_test_path}"]
+```
+
+*   `-t Default` runs your own `out/Default` build, so tests run against your unlanded changes too.
+*   `test_command` needs `run_wpt_tests.py --log-raw`.
+*   Results are always judged from the log, so `-expected.txt` baselines don't hide failures.
 
 
 ## Development
