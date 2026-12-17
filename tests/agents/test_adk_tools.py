@@ -46,6 +46,12 @@ def _create_mock_config(
     )
 
 
+# A raw log in which one test passed.
+_PASSING_LOG = json.dumps(
+    {"action": "test_end", "test": "/t.html", "status": "OK"}
+)
+
+
 def test_parse_test_results(tmp_path: Path) -> None:
     assert not _parse_test_results(str(tmp_path / "missing.json"))
 
@@ -390,12 +396,25 @@ def test_agent_tools_run_wpt_test(tmp_path: Path, mocker: Any) -> None:
     result = tool.func(str(wpt_root / "missing.html"))
     assert result["status"] == "error"
 
-    mock_run = mocker.patch("wptgen.agents.tools.subprocess.run")
+    log = {"text": _PASSING_LOG}
+
+    def fake_run(cmd: list[str], **_: Any) -> Any:
+        Path(cmd[cmd.index("--log-raw") + 1]).write_text(log["text"])
+        return mock_run.return_value
+
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run", side_effect=fake_run
+    )
     mock_run.return_value.returncode = 0
     mock_run.return_value.stdout = "success logs"
     mock_run.return_value.stderr = ""
     result = tool.func(str(test_file))
     assert result["status"] == "success"
+
+    log["text"] = ""
+    result = tool.func(str(test_file))
+    assert result["status"] == "error"
+    assert "no test results" in result["error"]
 
     mock_run.return_value.returncode = 1
     mocker.patch(
@@ -863,10 +882,13 @@ def test_agent_tools_run_wpt_test_flag_injection(
     )
     tool = next(t for t in tools if t.name == "run_wpt_test")
 
-    mock_run = mocker.patch("wptgen.agents.tools.subprocess.run")
-    mock_run.return_value.returncode = 0
-    mock_run.return_value.stdout = ""
-    mock_run.return_value.stderr = ""
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        Path(cmd[cmd.index("--log-raw") + 1]).write_text(_PASSING_LOG)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run", side_effect=fake_run
+    )
 
     result = tool.func(str(test_file))
 
