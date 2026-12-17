@@ -562,6 +562,8 @@ lint_timeout: 30
         ("test_command: [run, '{log_path}', '{path}']", "unknown placeholder"),
         ("test_command: [run, '{log_path!r}']", "unknown placeholder"),
         ("test_command: [run, '{test_path}']", "must pass {log_path}"),
+        ("test_command: [run, '{log_path}']", "must pass {test_path} or"),
+        ("lint_command: [wpt, lint, '{wpt_path}']", "must pass {test_path} or"),
         ("test_timeout: 0", "positive whole number"),
         ("lint_timeout: 1.5", "positive whole number"),
         ("lint_timeout: true", "positive whole number"),

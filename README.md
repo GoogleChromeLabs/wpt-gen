@@ -159,7 +159,7 @@ By default, tests run and lint with WPT's own `./wpt run` and `./wpt lint` in `w
 | `command_cwd` | Folder the two commands run in. Defaults to the current folder. |
 | `test_timeout` / `lint_timeout` | Defaults: 60 and 15. |
 
-The commands may use `{wpt_path}`, `{test_path}` (relative to `wpt_path`) and `{abs_test_path}`; `test_command` also takes `{log_path}`. Relative paths are relative to the current folder.
+The commands may use `{wpt_path}`, `{test_path}` (relative to `wpt_path`) and `{abs_test_path}`, and must pass one of the last two, since wpt-gen runs and lints one test at a time. `test_command` also takes `{log_path}`. Relative paths are relative to the current folder.
 
 ### 3. Managing Configuration via CLI
 You can use the built-in `config` command group to view or modify your settings without opening the YAML file manually.

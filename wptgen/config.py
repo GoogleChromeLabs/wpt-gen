@@ -138,6 +138,11 @@ def _validate_command(
                     + ", ".join(f"{{{p}}}" for p in sorted(placeholders))
                 )
             used.add(name)
+    if not used & {"test_path", "abs_test_path"}:
+        raise ValueError(
+            f"CRITICAL: {key} must pass {{test_path}} or {{abs_test_path}}, "
+            "since wpt-gen runs and lints one test at a time."
+        )
     if "log_path" in placeholders and "log_path" not in used:
         raise ValueError(
             f"CRITICAL: {key} must pass {{log_path}}, where the runner "
