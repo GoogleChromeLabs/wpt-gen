@@ -499,6 +499,24 @@ def test_agent_tools_run_wpt_test_reads_results_from_log(
     assert result["status"] == "failed"
     assert "NOTRUN" in result["failing_tests"]["/test.html"]
 
+    # A retry that passes doesn't hide an earlier failure, and a retry
+    # that crashes before test_end doesn't inherit the first run's OK.
+    run["events"] = [
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_status", "test": "/test.html", "status": "FAIL"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_status", "test": "/test.html", "status": "PASS"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    assert tool.func(str(test_file))["status"] == "failed"
+    run["events"] = [
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+        {"action": "test_start", "test": "/test.html"},
+    ]
+    assert tool.func(str(test_file))["status"] == "error"
+
     run["events"] = [
         {"action": "test_end", "test": "/test.html", "status": "SKIP"}
     ]

@@ -134,8 +134,11 @@ def _log_status(log_path: str) -> str | None:
 
     Runners exit 0 when failures match their expected results, such as
     Chromium's `-expected.txt` baselines, so only the log says what failed.
+    A test that ran more than once, as when a runner retries failures, is
+    judged by its worst run.
     """
-    statuses: dict[str, list[str | None]] = {}
+    # Each run of a test: its harness status, then its subtests' statuses.
+    runs: dict[str, list[list[str | None]]] = {}
     if not os.path.exists(log_path):
         return None
     with open(log_path, encoding="utf-8") as f:
@@ -154,16 +157,19 @@ def _log_status(log_path: str) -> str | None:
                 "test_end",
             ):
                 continue
-            test = statuses.setdefault(test_id, [None])
+            test_runs = runs.setdefault(test_id, [])
+            if action == "test_start" or not test_runs:
+                test_runs.append([None])
             if action == "test_status":
-                test.append(event.get("status"))
+                test_runs[-1].append(event.get("status"))
             elif action == "test_end":
-                test[0] = event.get("status")
-    if not statuses:
+                test_runs[-1][0] = event.get("status")
+    if not runs:
         return None
-    if all(test[0] == "SKIP" for test in statuses.values()):
+    all_runs = [run for test_runs in runs.values() for run in test_runs]
+    if all(run[0] == "SKIP" for run in all_runs):
         return "skip"
-    all_statuses = [s for test in statuses.values() for s in test]
+    all_statuses = [s for run in all_runs for s in run]
     if any(
         s in ("ERROR", "TIMEOUT", "CRASH", "NOTRUN", None) for s in all_statuses
     ):
