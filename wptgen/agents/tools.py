@@ -702,6 +702,21 @@ def create_agent_tools(
                         "didn't run.",
                         "output": output_log,
                     }
+                # A configured runner that exits 0 without writing test
+                # results to the log would otherwise count as a pass.
+                if (
+                    commands.test_command
+                    and status is None
+                    and result.returncode == 0
+                ):
+                    return {
+                        "status": "error",
+                        "error": "test_command exited 0 but its raw log has no "
+                        "test results. Check that it passes {log_path} to the "
+                        "runner's raw-log option, such as "
+                        "--log-raw={log_path}.",
+                        "output": output_log,
+                    }
                 if status == "pass" or (
                     status is None and result.returncode == 0
                 ):

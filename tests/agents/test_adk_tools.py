@@ -558,6 +558,38 @@ def test_agent_tools_run_wpt_test_with_configured_command(
     assert (kwargs["cwd"], kwargs["timeout"]) == (str(tmp_path), 180)
 
 
+def test_agent_tools_run_wpt_test_configured_command_without_log(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """A configured runner whose log has no test results is an error."""
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    test_file = wpt_root / "test.html"
+    test_file.touch()
+    tools = create_agent_tools(
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        commands=WptCommands(test_command=["runner", "{log_path}"]),
+    )
+    tool = next(t for t in tools if t.name == "run_wpt_test")
+    log_text = {"text": ""}
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        Path(cmd[1]).write_text(log_text["text"])
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mocker.patch("wptgen.agents.tools.subprocess.run", side_effect=fake_run)
+
+    result = tool.func(str(test_file))
+    assert result["status"] == "error"
+    assert "no test results" in result["error"]
+
+    log_text["text"] = json.dumps({"action": "suite_start"})
+    assert tool.func(str(test_file))["status"] == "error"
+
+
 def test_agent_tools_run_wpt_lint_with_configured_command(
     tmp_path: Path, mocker: Any
 ) -> None:
