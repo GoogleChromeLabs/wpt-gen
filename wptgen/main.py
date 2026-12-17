@@ -19,6 +19,7 @@ import dataclasses
 import logging
 import os
 import shutil
+import subprocess
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -1221,6 +1222,29 @@ def chromestatus_command(
             ui.success("ChromeStatus Workflow completed successfully!")
 
 
+def _is_in_git_work_tree(path: Path) -> bool:
+    """Whether `path` is inside a git checkout, at its top or below."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=str(path),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def _find_program(program: str, cwd: str | None) -> bool:
+    """Whether a configured command's program can be run from `cwd`."""
+    if os.sep not in program:
+        return shutil.which(program) is not None
+    path = Path(cwd or ".") / program
+    return path.is_file() and os.access(path, os.X_OK)
+
+
 @app.command(name="doctor")
 def doctor_command(
     ctx: typer.Context,
@@ -1256,18 +1280,34 @@ def doctor_command(
         wpt_path = Path(config.wpt_path)
         if wpt_path.is_dir():
             ui.success(f"WPT directory found: {wpt_path}")
-            if (wpt_path / ".git").exists():
-                ui.success("WPT directory is a valid git repository.")
+            if _is_in_git_work_tree(wpt_path):
+                ui.success("WPT directory is in a git repository.")
             else:
-                ui.error("WPT directory is not a git repository.")
+                ui.error("WPT directory is not in a git repository.")
                 success = False
 
-            wpt_exec = wpt_path / "wpt"
-            if wpt_exec.exists() and os.access(wpt_exec, os.X_OK):
-                ui.success("WPT executable (./wpt) is runnable.")
-            else:
-                ui.error("WPT executable (./wpt) is missing or not executable.")
-                success = False
+            commands = config.commands
+            for name, command in (
+                ("test_command", commands.test_command),
+                ("lint_command", commands.lint_command),
+            ):
+                if not command:
+                    continue
+                if _find_program(command[0], commands.cwd):
+                    ui.success(f"{name} program found: {command[0]}")
+                else:
+                    ui.error(f"{name} program not found: {command[0]}")
+                    success = False
+
+            if not (commands.test_command and commands.lint_command):
+                wpt_exec = wpt_path / "wpt"
+                if wpt_exec.exists() and os.access(wpt_exec, os.X_OK):
+                    ui.success("WPT executable (./wpt) is runnable.")
+                else:
+                    ui.error(
+                        "WPT executable (./wpt) is missing or not executable."
+                    )
+                    success = False
         else:
             ui.error(f"WPT directory not found: {wpt_path}")
             success = False
