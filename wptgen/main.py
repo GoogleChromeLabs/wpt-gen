@@ -560,6 +560,16 @@ def generate(
             ),
         ),
     ] = False,
+    rebuild_manifest: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild-manifest",
+            help=(
+                "Ignore the cached WPT web-features manifest for the "
+                "checkout's current state and build it again."
+            ),
+        ),
+    ] = False,
     audit_partition_size: Annotated[
         int | None,
         typer.Option(
@@ -667,6 +677,7 @@ def generate(
             use_reasoning_override=use_reasoning,
             tentative_override=tentative,
             save_traces_override=save_traces,
+            rebuild_manifest_override=rebuild_manifest,
             audit_partition_size_override=audit_partition_size,
             max_parallel_requests_override=max_parallel_requests,
             temperature_override=temperature,
@@ -1119,6 +1130,16 @@ def chromestatus_command(
             ),
         ),
     ] = False,
+    rebuild_manifest: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild-manifest",
+            help=(
+                "Ignore the cached WPT web-features manifest for the "
+                "checkout's current state and build it again."
+            ),
+        ),
+    ] = False,
     suggestions_only: Annotated[
         bool,
         typer.Option(
@@ -1194,6 +1215,7 @@ def chromestatus_command(
             include_thoughts_override=include_thoughts,
             tentative_override=False,
             save_traces_override=save_traces,
+            rebuild_manifest_override=rebuild_manifest,
             max_parallel_requests_override=None,
             run_on_browser_override=None,
             run_on_channel_override=None,
@@ -1299,15 +1321,14 @@ def doctor_command(
                     ui.error(f"{name} program not found: {command[0]}")
                     success = False
 
-            if not (commands.test_command and commands.lint_command):
-                wpt_exec = wpt_path / "wpt"
-                if wpt_exec.exists() and os.access(wpt_exec, os.X_OK):
-                    ui.success("WPT executable (./wpt) is runnable.")
-                else:
-                    ui.error(
-                        "WPT executable (./wpt) is missing or not executable."
-                    )
-                    success = False
+            # The web-features manifest is built with ./wpt, whatever
+            # commands are configured.
+            wpt_exec = wpt_path / "wpt"
+            if wpt_exec.exists() and os.access(wpt_exec, os.X_OK):
+                ui.success("WPT executable (./wpt) is runnable.")
+            else:
+                ui.error("WPT executable (./wpt) is missing or not executable.")
+                success = False
         else:
             ui.error(f"WPT directory not found: {wpt_path}")
             success = False
@@ -1815,6 +1836,16 @@ def audit(
             ),
         ),
     ] = False,
+    rebuild_manifest: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild-manifest",
+            help=(
+                "Ignore the cached WPT web-features manifest for the "
+                "checkout's current state and build it again."
+            ),
+        ),
+    ] = False,
     audit_partition_size: Annotated[
         int | None,
         typer.Option(
@@ -1924,6 +1955,7 @@ def audit(
             use_reasoning_override=use_reasoning,
             tentative_override=False,
             save_traces_override=save_traces,
+            rebuild_manifest_override=rebuild_manifest,
             audit_partition_size_override=audit_partition_size,
             max_parallel_requests_override=max_parallel_requests,
             temperature_override=temperature,
