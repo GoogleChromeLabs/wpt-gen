@@ -1317,13 +1317,32 @@ def doctor_command(
                     ui.error(f"{name} program not found: {command[0]}")
                     success = False
 
-            # The web-features manifest is built with ./wpt, whatever
-            # commands are configured.
-            wpt_exec = wpt_path / "wpt"
-            if wpt_exec.exists() and os.access(wpt_exec, os.X_OK):
-                ui.success("WPT executable (./wpt) is runnable.")
+            # The web-features manifest is built with ./wpt, or with the
+            # tools in wpt_tools_path. Unset commands use ./wpt too.
+            if config.wpt_tools_path:
+                tools = Path(config.wpt_tools_path)
+                if (tools / "tools" / "web_features" / "manifest.py").is_file():
+                    ui.success(f"WPT tools found: {tools}")
+                else:
+                    ui.error(f"WPT tools not found in {tools}")
+                    success = False
+            if not config.wpt_tools_path or not (
+                commands.test_command and commands.lint_command
+            ):
+                wpt_exec = wpt_path / "wpt"
+                if wpt_exec.exists() and os.access(wpt_exec, os.X_OK):
+                    ui.success("WPT executable (./wpt) is runnable.")
+                else:
+                    ui.error(
+                        "WPT executable (./wpt) is missing or not executable."
+                    )
+                    success = False
+
+            python = config.python_command[0]
+            if _find_program(python, None):
+                ui.success(f"python_command program found: {python}")
             else:
-                ui.error("WPT executable (./wpt) is missing or not executable.")
+                ui.error(f"python_command program not found: {python}")
                 success = False
         else:
             ui.error(f"WPT directory not found: {wpt_path}")

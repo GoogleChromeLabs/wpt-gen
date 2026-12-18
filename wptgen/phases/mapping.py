@@ -277,7 +277,9 @@ def _map_and_check(
         if rel not in rel_paths:
             rel_paths.append(rel)
 
-    types = classify_test_files(wpt_root, rel_paths)
+    types = classify_test_files(
+        wpt_root, rel_paths, config.wpt_tools_path, config.python_command
+    )
     tests = [r for r in rel_paths if types.get(r, "support") != "support"]
     report.skipped.update(
         {r: "not a test file" for r in rel_paths if r not in tests}
@@ -344,7 +346,12 @@ def _map_and_check(
 
     ui.info("Rebuilding the web-features manifest to check the mapping...")
     try:
-        after = build_manifest_at(wpt_root, state_dir / AFTER_MANIFEST_FILENAME)
+        after = build_manifest_at(
+            wpt_root,
+            state_dir / AFTER_MANIFEST_FILENAME,
+            config.wpt_tools_path,
+            config.python_command,
+        )
     except WebFeaturesManifestError as e:
         _restore(snapshot)
         report.reverted = True

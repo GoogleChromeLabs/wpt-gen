@@ -36,6 +36,19 @@ BUILD_TIMEOUT_SECONDS = 1800
 GIT_TIMEOUT_SECONDS = 120
 KEEP_CACHED_MANIFESTS = 5
 ERROR_OUTPUT_LINES = 40
+# Builds the manifest with WPT's tools from another folder, since
+# `wpt web-features-manifest` only maps the checkout its tools are in. Run as
+# `python -c <script> <tools root> <wpt root> <dest>`.
+_BUILD_SCRIPT = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import tools.localpaths
+from tools.web_features.manifest import (
+    CmdConfig, WebFeaturesMap, map_tests_to_web_features, write_manifest_file)
+feature_map = WebFeaturesMap()
+map_tests_to_web_features(CmdConfig(sys.argv[2], "/"), "", feature_map)
+write_manifest_file(sys.argv[3], feature_map)
+"""
 
 # URL suffixes of tests generated from a .js file (".any." is handled apart).
 _JS_SOURCE_URL_SUFFIXES = (".window.html", ".worker.html", ".extension.html")
@@ -248,22 +261,50 @@ def _tail(text: str, lines: int = ERROR_OUTPUT_LINES) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
 
 
-def _build_manifest(wpt_root: Path, dest: Path) -> None:
+def _build_manifest(
+    wpt_root: Path,
+    dest: Path,
+    tools_root: str | Path | None = None,
+    python: list[str] | None = None,
+) -> None:
     """Builds the manifest with `./wpt web-features-manifest`.
 
-    On Windows, which can't run the script itself, it runs with wpt-gen's
-    own Python.
+    With WPT's tools in another folder, `tools_root`, it calls their manifest
+    code instead. Either is run with `python` (default: wpt-gen's own Python)
+    where it can't run by itself: always for `tools_root`, and on Windows for
+    `./wpt`.
     """
-    wpt_script = wpt_root / "wpt"
-    if not wpt_script.is_file():
-        raise WebFeaturesManifestError(
-            f"No `wpt` script found in {wpt_root}; is this a WPT checkout?"
-        )
     dest = dest.resolve()
-    wpt = [sys.executable, "wpt"] if sys.platform == "win32" else ["./wpt"]
+    tools = Path(tools_root).resolve() if tools_root else wpt_root
+    if tools == wpt_root:
+        name = "`./wpt web-features-manifest`"
+        wpt_script = wpt_root / "wpt"
+        if not wpt_script.is_file():
+            raise WebFeaturesManifestError(
+                f"No `wpt` script found in {wpt_root}; is this a WPT "
+                "checkout? If WPT's tools are in another folder, set "
+                "wpt_tools_path."
+            )
+        # Windows can't run the extensionless script itself.
+        wpt = (
+            [*(python or [sys.executable]), "wpt"]
+            if sys.platform == "win32"
+            else ["./wpt"]
+        )
+        cmd = [*wpt, "web-features-manifest", "-p", str(dest)]
+    else:
+        name = f"WPT's web-features manifest code in {tools}"
+        cmd = [
+            *(python or [sys.executable]),
+            "-c",
+            _BUILD_SCRIPT,
+            str(tools),
+            str(wpt_root),
+            str(dest),
+        ]
     try:
         result = subprocess.run(
-            [*wpt, "web-features-manifest", "-p", str(dest)],
+            cmd,
             cwd=str(wpt_root),
             capture_output=True,
             text=True,
@@ -272,32 +313,30 @@ def _build_manifest(wpt_root: Path, dest: Path) -> None:
         )
     except subprocess.TimeoutExpired as e:
         raise WebFeaturesManifestError(
-            "`./wpt web-features-manifest` timed out after "
-            f"{BUILD_TIMEOUT_SECONDS}s in {wpt_root}."
+            f"{name} timed out after {BUILD_TIMEOUT_SECONDS}s in {wpt_root}."
         ) from e
     except OSError as e:
         raise WebFeaturesManifestError(
-            f"Could not run `./wpt web-features-manifest` in {wpt_root}: {e}"
+            f"Could not run {name} in {wpt_root}: {e}"
         ) from e
 
     if result.returncode != 0:
         output = _tail(f"{result.stdout}\n{result.stderr}")
         raise WebFeaturesManifestError(
-            "`./wpt web-features-manifest` failed with exit code "
-            f"{result.returncode} in {wpt_root}:\n{output}"
+            f"{name} failed with exit code {result.returncode} in "
+            f"{wpt_root}:\n{output}"
         )
     if not dest.is_file():
         raise WebFeaturesManifestError(
-            "`./wpt web-features-manifest` exited successfully but wrote no "
-            f"manifest to {dest}."
+            f"{name} exited successfully but wrote no manifest to {dest}."
         )
     try:
         raw = json.loads(dest.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         raise WebFeaturesManifestError(
-            f"`./wpt web-features-manifest` wrote an unreadable manifest: {e}"
+            f"{name} wrote an unreadable manifest: {e}"
         ) from e
-    _validate_manifest(raw, "`./wpt web-features-manifest`")
+    _validate_manifest(raw, name)
 
 
 def _prune(cache_dir: Path, keep: Path) -> None:
@@ -344,17 +383,21 @@ def resolve_manifest(
     *,
     rebuild: bool = False,
     notify: Callable[[str], None] | None = None,
+    tools_root: str | Path | None = None,
+    python: list[str] | None = None,
 ) -> ResolvedManifest:
     """Returns the web-features manifest for the checkout's current state.
 
-    Uses the cache if possible, otherwise builds one with
-    `./wpt web-features-manifest`.
+    Uses the cache if possible, otherwise builds one with WPT's tools:
+    `./wpt web-features-manifest`, or the tools in `tools_root`.
 
     Args:
         wpt_root: The WPT checkout.
         cache_dir: wpt-gen's cache directory.
         rebuild: Ignore any cached manifest.
         notify: Receives progress messages before slow steps.
+        tools_root: The folder holding WPT's `tools/`, if not `wpt_root`.
+        python: The Python that runs them, if not wpt-gen's own.
 
     Raises:
         WebFeaturesManifestError: If no manifest can be obtained.
@@ -362,6 +405,16 @@ def resolve_manifest(
     root = Path(wpt_root).resolve()
     checkout = inspect_checkout(root)
     key = checkout.cache_key
+    tools = Path(tools_root).resolve() if tools_root else root
+    if tools != root:
+        # Tools outside the folder build the manifest, so their tree is part
+        # of the key too.
+        # Tools outside git are keyed by their path; after updating them,
+        # use --rebuild-manifest.
+        tools_tree = _git_text(tools, "rev-parse", "HEAD:./") or (
+            hashlib.sha256(str(tools).encode()).hexdigest()
+        )
+        key = f"{key}-tools-{tools_tree[:16]}"
 
     manifest_dir = Path(cache_dir) / CACHE_SUBDIR
     manifest_dir.mkdir(parents=True, exist_ok=True)
@@ -384,7 +437,7 @@ def resolve_manifest(
     try:
         if notify:
             notify("Building WPT's web-features manifest (about a minute)...")
-        _build_manifest(root, tmp_path)
+        _build_manifest(root, tmp_path, tools_root, python)
         os.replace(tmp_path, manifest_path)
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -454,7 +507,12 @@ def feature_test_paths(
     return sorted(paths), unmapped
 
 
-def build_manifest_at(wpt_root: str | Path, dest: str | Path) -> Path:
+def build_manifest_at(
+    wpt_root: str | Path,
+    dest: str | Path,
+    tools_root: str | Path | None = None,
+    python: list[str] | None = None,
+) -> Path:
     """Builds the manifest for the checkout as it stands now, at `dest`.
 
     Not cached: used for the "after" manifest a run saves with its outputs,
@@ -462,7 +520,7 @@ def build_manifest_at(wpt_root: str | Path, dest: str | Path) -> Path:
     """
     target = Path(dest)
     target.parent.mkdir(parents=True, exist_ok=True)
-    _build_manifest(Path(wpt_root).resolve(), target)
+    _build_manifest(Path(wpt_root).resolve(), target, tools_root, python)
     return target
 
 

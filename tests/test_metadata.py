@@ -16,6 +16,7 @@
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -191,3 +192,29 @@ def test_classify_test_files(tmp_path: Path, mocker: MockerFixture) -> None:
     run.return_value = subprocess.CompletedProcess([], 1, "", "ImportError\n")
     with pytest.raises(WebFeaturesYmlError, match="ImportError"):
         classify_test_files(tmp_path, ["a.html"])
+
+
+def test_classify_test_files_with_tools_elsewhere(tmp_path: Path) -> None:
+    """WPT's tools can come from another folder and run with another Python."""
+    tools = tmp_path / "wpt_tools" / "tools"
+    _write(tools, "__init__.py", "")
+    _write(tools, "localpaths.py", "")
+    _write(tools, "manifest/__init__.py", "")
+    _write(
+        tools,
+        "manifest/sourcefile.py",
+        "import os\n"
+        "class SourceFile:\n"
+        "    def __init__(self, root, path, url_base):\n"
+        "        self.found = os.path.isfile(os.path.join(root, path))\n"
+        "    def manifest_items(self):\n"
+        "        return ('found' if self.found else 'missing', [])\n",
+    )
+    _write(tmp_path, "wpt/a.html", "")
+
+    assert classify_test_files(
+        tmp_path / "wpt",
+        ["a.html", "b.html"],
+        tools.parent,
+        [sys.executable, "-B"],
+    ) == {"a.html": "found", "b.html": "missing"}

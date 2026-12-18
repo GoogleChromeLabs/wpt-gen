@@ -15,6 +15,7 @@
 """Tests for config.py."""
 
 import dataclasses
+import os
 import re
 import sys
 from pathlib import Path
@@ -553,6 +554,59 @@ lint_timeout: 30
     assert "commands" not in shown
 
 
+def test_load_config_wpt_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """WPT's tools folder and the Python that runs them come from the YAML."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text(
+        "wpt_tools_path: third_party/wpt_tools/src\npython_command: vpython3\n",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path=str(config_file))
+
+    assert config.wpt_tools_path == str(
+        tmp_path.resolve() / "third_party" / "wpt_tools" / "src"
+    )
+    assert config.python_command == ["vpython3"]
+    default = load_config(config_path="non_existent_dummy.yaml")
+    assert default.wpt_tools_path is None
+    assert default.python_command == [sys.executable]
+
+    config_file.write_text(
+        "python_command: [venv/bin/python, -B]\n", encoding="utf-8"
+    )
+    config = load_config(config_path=str(config_file))
+    assert config.python_command == [
+        str(tmp_path.resolve() / "venv" / "bin" / "python"),
+        "-B",
+    ]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Creating symlinks needs privileges"
+)
+def test_load_config_keeps_a_symlinked_python(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A virtualenv's python is a symlink; following it leaves the venv."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "venv" / "bin").mkdir(parents=True)
+    (tmp_path / "venv" / "bin" / "python").symlink_to(sys.executable)
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text(
+        "python_command: venv/bin/python\n", encoding="utf-8"
+    )
+
+    config = load_config(config_path=str(config_file))
+
+    assert config.python_command == [os.path.abspath("venv/bin/python")]
+
+
 @pytest.mark.parametrize(
     ("yaml_text", "error"),
     [
@@ -569,6 +623,9 @@ lint_timeout: 30
         ("lint_timeout: 1.5", "positive whole number"),
         ("lint_timeout: true", "positive whole number"),
         ("command_cwd: [src]", "must be a path"),
+        ("wpt_tools_path: [src]", "must be a path"),
+        ("python_command: []", "python_command must be a command"),
+        ("python_command: [vpython3, 3]", "python_command must be a command"),
     ],
 )
 def test_load_config_commands_validation(
