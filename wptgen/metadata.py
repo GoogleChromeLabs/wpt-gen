@@ -293,31 +293,46 @@ def map_test(
     return MappingChange(rel.as_posix(), yml_rel, action, tuple(wanted))
 
 
+# Run as `python -c <script> <tools root> <wpt root>`, with the paths on stdin.
 _CLASSIFY_SCRIPT = """
 import json, sys
-sys.path.insert(0, ".")
+sys.path.insert(0, sys.argv[1])
 import tools.localpaths
 from tools.manifest.sourcefile import SourceFile
 paths = json.load(sys.stdin)
-json.dump({p: SourceFile(".", p, "/").manifest_items()[0] for p in paths},
-          sys.stdout)
+json.dump({p: SourceFile(sys.argv[2], p, "/").manifest_items()[0]
+           for p in paths}, sys.stdout)
 """
 
 
-def classify_test_files(wpt_root: Path, rel_paths: list[str]) -> dict[str, str]:
+def classify_test_files(
+    wpt_root: Path,
+    rel_paths: list[str],
+    tools_root: str | Path | None = None,
+    python: list[str] | None = None,
+) -> dict[str, str]:
     """Returns each file's WPT test type, using WPT's own `SourceFile`.
 
     Files that aren't tests (references, helpers, `resources/`) have the
-    type `support`.
+    type `support`. WPT's tools are loaded from `tools_root` (default:
+    `wpt_root`) and run with `python` (default: wpt-gen's own Python).
 
     Raises:
         WebFeaturesYmlError: If WPT's tools can't be run.
     """
     if not rel_paths:
         return {}
+    root = Path(wpt_root).resolve()
+    tools = Path(tools_root).resolve() if tools_root else root
     try:
         result = subprocess.run(
-            [sys.executable, "-c", _CLASSIFY_SCRIPT],
+            [
+                *(python or [sys.executable]),
+                "-c",
+                _CLASSIFY_SCRIPT,
+                str(tools),
+                str(root),
+            ],
             cwd=str(wpt_root),
             input=json.dumps(rel_paths),
             capture_output=True,

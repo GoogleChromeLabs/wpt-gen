@@ -348,12 +348,14 @@ def test_doctor_command_success(
 def test_doctor_command_with_configured_commands(
     mocker: MockerFixture, mock_config: Config, mock_load_config: Any
 ) -> None:
-    """Configured commands' programs are checked, and ./wpt still is."""
+    """Configured commands, WPT's tools and their Python are checked."""
     mock_config.test_command = ["vpython3", "run_wpt_tests.py", "{log_path}"]
     mock_config.lint_command = ["vpython3", "wpt", "lint", "{abs_test_path}"]
+    mock_config.wpt_tools_path = "/chromium/src/third_party/wpt_tools/src"
+    mock_config.python_command = ["vpython3"]
     mocker.patch("pathlib.Path.is_dir", return_value=True)
-    exists = mocker.patch("pathlib.Path.exists", return_value=True)
-    mocker.patch("os.access", return_value=True)
+    mocker.patch("pathlib.Path.exists", return_value=False)
+    is_file = mocker.patch("pathlib.Path.is_file", return_value=True)
     mocker.patch(
         "wptgen.main.subprocess.run",
         return_value=MagicMock(returncode=0, stdout="true\n"),
@@ -365,16 +367,32 @@ def test_doctor_command_with_configured_commands(
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "test_command program found: vpython3" in result.stdout
-    assert "WPT executable (./wpt) is runnable." in result.stdout
+    assert "WPT tools found" in result.stdout
+    assert "python_command program found: vpython3" in result.stdout
+    assert "./wpt" not in result.stdout
+
+    is_file.return_value = False
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "WPT tools not found" in result.stdout
 
     which.return_value = None
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
     assert "lint_command program not found: vpython3" in result.stdout
+    assert "python_command program not found: vpython3" in result.stdout
 
-    # The web-features manifest needs ./wpt even with both commands set.
+    # The web-features manifest still needs ./wpt without wpt_tools_path.
     which.return_value = "/bin/vpython3"
-    exists.return_value = False
+    is_file.return_value = True
+    mock_config.wpt_tools_path = None
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "WPT executable (./wpt) is missing" in result.stdout
+
+    # So does the default test command, if it isn't configured.
+    mock_config.wpt_tools_path = "/chromium/src/third_party/wpt_tools/src"
+    mock_config.test_command = None
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
     assert "WPT executable (./wpt) is missing" in result.stdout

@@ -59,6 +59,8 @@ async def resolve_web_features_manifest(
             config.cache_path,
             rebuild=config.rebuild_web_features_manifest,
             notify=ui.print,
+            tools_root=config.wpt_tools_path,
+            python=config.python_command,
         )
     except WebFeaturesManifestError as e:
         ui.error(f"Could not get WPT's web-features manifest: {e}")

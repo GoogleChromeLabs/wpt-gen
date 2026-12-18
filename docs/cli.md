@@ -19,7 +19,7 @@ wpt-gen generate [OPTIONS] WEB_FEATURE_ID
 
 ### How existing tests are found
 
-`wpt-gen` reads WPT's own `WEB_FEATURES_MANIFEST.json` to find the tests mapped to a feature, so it always matches WPT's `WEB_FEATURES.yml` rules. At the start of each run it builds the manifest for the checkout's current state (HEAD plus any uncommitted changes) with `./wpt web-features-manifest`.
+`wpt-gen` reads WPT's own `WEB_FEATURES_MANIFEST.json` to find the tests mapped to a feature, so it always matches WPT's `WEB_FEATURES.yml` rules. At the start of each run it builds the manifest for the checkout's current state (HEAD plus any uncommitted changes) with `./wpt web-features-manifest`, or with the tools in `wpt_tools_path` when that is set.
 
 Manifests are cached per checkout state in `<cache>/web-features-manifest/` and reused by later runs. If the manifest can't be obtained, the run stops. Each run records the checkout it used (HEAD, uncommitted changes) in `wpt_checkout.json` in the state directory.
 

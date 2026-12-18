@@ -15,6 +15,7 @@
 """Tests for the context assembly phase."""
 
 import dataclasses
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -592,6 +593,8 @@ async def test_run_context_assembly_uses_resolved_manifest(
         mock_config.cache_path,
     )
     assert mock_resolve_manifest.call_args.kwargs["rebuild"] is False
+    assert mock_resolve_manifest.call_args.kwargs["tools_root"] is None
+    assert mock_resolve_manifest.call_args.kwargs["python"] == [sys.executable]
     mock_find.assert_called_once_with(
         mock_config.wpt_path, "feat-id", FAKE_MANIFEST.path
     )

@@ -78,13 +78,15 @@ def wpt_tools(mocker: MockerFixture) -> dict[str, MagicMock]:
     return {
         "classify": mocker.patch(
             "wptgen.phases.mapping.classify_test_files",
-            side_effect=lambda _root, paths: {
+            side_effect=lambda _root, paths, *_: {
                 p: "support" if "-ref" in p else "testharness" for p in paths
             },
         ),
         "build": mocker.patch(
             "wptgen.phases.mapping.build_manifest_at",
-            side_effect=lambda root, dest: _manifest(Path(root), Path(dest)),
+            side_effect=lambda root, dest, *_: _manifest(
+                Path(root), Path(dest)
+            ),
         ),
         "fetch": mocker.patch(
             "wptgen.phases.mapping.fetch_feature_yaml", return_value={}
@@ -260,7 +262,7 @@ def test_rebuilt_manifest_must_agree(
     tweak: Callable[[dict[str, list[str]]], Any],
     problem: str,
 ) -> None:
-    def build(root: Path, dest: Path) -> Path:
+    def build(root: Path, dest: Path, *_: Any) -> Path:
         _manifest(Path(root), Path(dest))
         raw = json.loads(Path(dest).read_text())
         tweak(raw["data"])

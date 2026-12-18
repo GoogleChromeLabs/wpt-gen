@@ -381,12 +381,38 @@ def test_resolve_builds_with_python_on_windows(
     mocker.patch.object(sys, "platform", "win32")
     run = mocker.spy(subprocess, "run")
 
-    resolved = resolve_manifest(wpt_repo, tmp_path / "cache")
+    resolved = resolve_manifest(
+        wpt_repo, tmp_path / "cache", python=[sys.executable, "-B"]
+    )
 
     (build,) = [c.args[0] for c in run.call_args_list if "-p" in c.args[0]]
-    assert build[:2] == [sys.executable, "wpt"]
+    assert build[:3] == [sys.executable, "-B", "wpt"]
     assert load_manifest_data(resolved.path) == BUILT_DATA
     assert _build_count(build_log) == 1
+
+
+def test_resolve_builds_again_when_tools_elsewhere_change(
+    wpt_repo: Path, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    def fake_build(root: Path, dest: Path, *_: Any) -> None:
+        dest.write_text(json.dumps({"version": 1, "data": BUILT_DATA}))
+
+    build = mocker.patch(
+        "wptgen.web_features_manifest._build_manifest", side_effect=fake_build
+    )
+    tools = tmp_path / "wpt_tools"
+    tools.mkdir()
+    _git(tools, "init", "-q")
+    (tools / "manifest.py").write_text("v1")
+    _commit(tools, "v1")
+    first = resolve_manifest(wpt_repo, tmp_path / "cache", tools_root=tools)
+    resolve_manifest(wpt_repo, tmp_path / "cache", tools_root=tools)
+    (tools / "manifest.py").write_text("v2")
+    _commit(tools, "v2")
+    second = resolve_manifest(wpt_repo, tmp_path / "cache", tools_root=tools)
+
+    assert second.path != first.path
+    assert build.call_count == 2
 
 
 def test_resolve_build_failure_stops_with_wpt_output(
@@ -541,3 +567,36 @@ def test_build_manifest_at_writes_uncached(
     assert dest.is_file()
     assert load_manifest_data(dest) == BUILT_DATA
     assert _build_count(build_log) == 1
+
+
+def test_build_manifest_at_with_tools_elsewhere(
+    wpt_repo: Path, tmp_path: Path, build_log: Path
+) -> None:
+    """WPT's tools in another folder map `wpt_root`, not their own folder."""
+    tools = tmp_path / "wpt_tools" / "tools"
+    (tools / "web_features").mkdir(parents=True)
+    (tools / "__init__.py").write_text("")
+    (tools / "localpaths.py").write_text("")
+    (tools / "web_features" / "__init__.py").write_text("")
+    (tools / "web_features" / "manifest.py").write_text(
+        "import json, os\n"
+        "from dataclasses import dataclass\n"
+        "@dataclass\n"
+        "class CmdConfig:\n"
+        "    repo_root: str\n"
+        "    url_base: str\n"
+        "WebFeaturesMap = dict\n"
+        "def map_tests_to_web_features(cfg, rel, result):\n"
+        "    result['grid'] = ['/' + p for p in sorted(os.listdir(\n"
+        "        os.path.join(cfg.repo_root, 'css')))]\n"
+        "def write_manifest_file(path, result):\n"
+        "    with open(path, 'w') as f:\n"
+        "        json.dump({'version': 1, 'data': result}, f)\n"
+    )
+
+    dest = build_manifest_at(
+        wpt_repo, tmp_path / "after.json", tools.parent, [sys.executable, "-B"]
+    )
+
+    assert load_manifest_data(dest) == {"grid": ["/grid.html"]}
+    assert _build_count(build_log) == 0

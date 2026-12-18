@@ -155,7 +155,7 @@ phase_model_mapping:
   generation: lightweight
 ```
 
-By default, tests run and lint with WPT's own `./wpt run` and `./wpt lint` in `wpt_path`. To configure these commands, use these options:
+By default, wpt-gen uses WPT's own tools in `wpt_path`: `./wpt run` and `./wpt lint` for tests, and `./wpt web-features-manifest` to find the tests mapped to a feature. To use other tools, use these options:
 
 | Setting | Description |
 | :--- | :--- |
@@ -163,6 +163,8 @@ By default, tests run and lint with WPT's own `./wpt run` and `./wpt lint` in `w
 | `lint_command` | Command that lints one test, as a list of arguments. |
 | `command_cwd` | Folder the two commands run in. Defaults to the current folder. |
 | `test_timeout` / `lint_timeout` | Defaults: 60 and 15. |
+| `wpt_tools_path` | Folder holding WPT's `tools/`, if not `wpt_path`. wpt-gen builds the web-features manifest and classifies test files with these tools. |
+| `python_command` | The Python that classifies test files, and builds the manifest when `wpt_tools_path` is set or on Windows. It needs PyYAML. Defaults to wpt-gen's own Python. |
 
 The commands may use `{wpt_path}`, `{test_path}` (relative to `wpt_path`) and `{abs_test_path}`, and must pass one of the last two, since wpt-gen runs and lints one test at a time. `test_command` also takes `{log_path}`. Relative paths are relative to the current folder.
 
@@ -258,6 +260,8 @@ WPT-Gen can write and run tests in Chromium's copy of WPT with Chromium's own to
 
 ```yaml
 wpt_path: third_party/blink/web_tests/external/wpt
+wpt_tools_path: third_party/wpt_tools/src
+python_command: vpython3
 test_timeout: 180
 lint_timeout: 30
 test_command: ["vpython3", "third_party/blink/tools/run_wpt_tests.py", "-t", "Default", "-p", "headless_shell", "--no-show-results", "--no-retry-failures", "--ignore-default-expectations", "--skipped=ignore", "--log-raw={log_path}", "external/wpt/{test_path}"]
