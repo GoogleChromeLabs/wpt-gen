@@ -12,81 +12,182 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for metadata.py."""
+"""Tests for WEB_FEATURES.yml reading and writing."""
 
+import json
+import subprocess
 from pathlib import Path
 
-import yaml
+import pytest
+from pytest_mock import MockerFixture
 
-from wptgen.metadata import is_path_covered, update_web_features_yml
+from wptgen.metadata import (
+    ACTION_ADDED_RULE,
+    ACTION_ALREADY_MAPPED,
+    ACTION_CREATED_FILE,
+    ACTION_UPDATED_RULE,
+    WebFeaturesYmlError,
+    classify_test_files,
+    current_features,
+    map_test,
+    parse_rules,
+    render_rule,
+)
+
+POPOVER = (
+    "# Popover tests.\n"
+    "rules:\n"
+    "- popover-close-request.html: [closewatcher]  # keep\n"
+    '- "*": [popover]\n'
+)
 
 
-def test_is_path_covered() -> None:
-    """Test if a path is covered by a list of glob patterns."""
-    assert is_path_covered(Path("foo.html"), ["*.html"])
-    assert is_path_covered(Path("sub/foo.html"), ["**/*.html"])
-    # Negative patterns
-    assert not is_path_covered(Path("foo.html"), ["*.html", "!foo.html"])
-    assert is_path_covered(Path("foo.html"), ["*.html", "!bar.html"])
-    # Direct match
-    assert is_path_covered(Path("sub/test.js"), ["sub/test.js"])
+def _write(root: Path, rel: str, text: str = "") -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
-def test_update_web_features_yml_create_new(tmp_path: Path) -> None:
-    """Test creating a new WEB_FEATURES.yml file."""
-    output_dir = tmp_path
-
-    generated_paths = [tmp_path / "test1.html", tmp_path / "sub" / "test2.html"]
-
-    update_web_features_yml(output_dir, "my_feature", generated_paths)
-
-    yml_file = output_dir / "WEB_FEATURES.yml"
-    assert yml_file.exists()
-
-    with open(yml_file, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-
-    assert any(f.get("name") == "my_feature" for f in data["features"])
-    files = next(f for f in data["features"] if f.get("name") == "my_feature")[
-        "files"
+def test_parse_rules() -> None:
+    rules = parse_rules(
+        "rules:\n- a.html: [x]\n- b.html:\n    ids: [y, z]\n- '*': [w]\n"
+    )
+    assert [(r.pattern, r.feature_ids) for r in rules] == [
+        ("a.html", ("x",)),
+        ("b.html", ("y", "z")),
+        ("*", ("w",)),
     ]
-    assert "test1.html" in files
-    assert "sub/test2.html" in files
+    assert [(r.start_line, r.end_line) for r in rules] == [
+        (1, 2),
+        (2, 4),
+        (4, 5),
+    ]
 
 
-def test_update_web_features_yml_append_existing(tmp_path: Path) -> None:
-    """Test appending to an existing WEB_FEATURES.yml file without
-    duplicating covered files.
-    """
-    output_dir = tmp_path
-    yml_file = output_dir / "WEB_FEATURES.yml"
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("features:\n- name: x\n", "old `features:` format"),
+        ("other: 1\n", "no `rules:` list"),
+        ("rules: [{a.html: [x]}]\n", "block list"),
+        ("rules:\n- a.html: [x]\n  b.html: [y]\n", "exactly one pattern"),
+        ("rules:\n- a.html: grid\n", "list of feature IDs"),
+        ("rules: [\n", "invalid YAML"),
+    ],
+)
+def test_parse_rules_rejects(text: str, message: str) -> None:
+    with pytest.raises(WebFeaturesYmlError, match=message):
+        parse_rules(text)
 
-    # Pre-existing file
-    initial_data = {
-        "features": [
-            {"name": "my_feature", "files": ["existing.html", "**/*.js"]}
-        ]
+
+def test_render_rule() -> None:
+    assert render_rule("a.html", ["x", "y"]) == "- a.html: [x, y]\n"
+    assert render_rule("**", ["x"], "  ") == '  - "**": [x]\n'
+    assert render_rule("on.html", ["yes"]) == "- on.html: ['yes']\n"
+
+
+def test_current_features(tmp_path: Path) -> None:
+    _write(tmp_path, "a/WEB_FEATURES.yml", 'rules:\n- "**": [top]\n')
+    _write(
+        tmp_path,
+        "a/b/WEB_FEATURES.yml",
+        "rules:\n- x.html: [one]\n- '*.html': [two]\n- '**': [three]\n",
+    )
+    assert current_features(tmp_path, Path("a/b/x.html")) == ["one"]
+    assert current_features(tmp_path, Path("a/b/y.html")) == ["two"]
+    assert current_features(tmp_path, Path("a/b/y.js")) == ["three"]
+    assert current_features(tmp_path, Path("a/b/c/d.html")) == ["three"]
+    assert current_features(tmp_path, Path("a/other/d.html")) == ["top"]
+    assert current_features(tmp_path, Path("z/d.html")) == []
+
+
+def test_map_test_already_mapped(tmp_path: Path) -> None:
+    yml = _write(tmp_path, "p/WEB_FEATURES.yml", POPOVER)
+    change = map_test(tmp_path, Path("p/new.html"), ["popover"])
+    assert change.action == ACTION_ALREADY_MAPPED
+    assert yml.read_text() == POPOVER
+
+
+def test_map_test_inserts_above_the_claiming_rule(tmp_path: Path) -> None:
+    yml = _write(tmp_path, "p/WEB_FEATURES.yml", POPOVER)
+    change = map_test(tmp_path, Path("p/new.html"), ["dialog", "popover"])
+    assert change.action == ACTION_ADDED_RULE
+    assert yml.read_text() == (
+        "# Popover tests.\n"
+        "rules:\n"
+        "- popover-close-request.html: [closewatcher]  # keep\n"
+        "- new.html: [dialog, popover]\n"
+        '- "*": [popover]\n'
+    )
+    assert current_features(tmp_path, Path("p/other.html")) == ["popover"]
+
+
+def test_map_test_updates_an_exact_rule(tmp_path: Path) -> None:
+    yml = _write(
+        tmp_path,
+        "d/WEB_FEATURES.yml",
+        "rules:\n  - t.html:\n      ids: [a,\n        b]\n  - '*': [x]",
+    )
+    change = map_test(tmp_path, Path("d/t.html"), ["a", "b", "y"])
+    assert change.action == ACTION_UPDATED_RULE
+    assert yml.read_text() == "rules:\n  - t.html: [a, b, y]\n  - '*': [x]\n"
+
+
+def test_map_test_update_keeps_nearby_comments(tmp_path: Path) -> None:
+    yml = _write(
+        tmp_path,
+        "d/WEB_FEATURES.yml",
+        "rules:\n- t.html: [a]  # why\n\n# Others:\n- '*': [x]\n# end\n",
+    )
+    map_test(tmp_path, Path("d/t.html"), ["a", "b"])
+    assert yml.read_text() == (
+        "rules:\n- t.html: [a, b]  # why\n\n# Others:\n- '*': [x]\n# end\n"
+    )
+
+
+def test_map_test_creates_a_file_keeping_inheritance(tmp_path: Path) -> None:
+    _write(tmp_path, "css/WEB_FEATURES.yml", 'rules:\n- "**": [css]\n')
+    _write(tmp_path, "css/grid/t.html")
+    change = map_test(tmp_path, Path("css/grid/t.html"), ["grid"])
+    assert change.action == ACTION_CREATED_FILE
+    assert (tmp_path / "css/grid/WEB_FEATURES.yml").read_text() == (
+        'rules:\n- t.html: [grid]\n- "**": [css]\n'
+    )
+    assert current_features(tmp_path, Path("css/grid/sub/x.html")) == ["css"]
+
+    _write(tmp_path, "new/t.any.js")
+    map_test(tmp_path, Path("new/t.any.js"), ["grid"])
+    assert (tmp_path / "new/WEB_FEATURES.yml").read_text() == (
+        "rules:\n- t.any.js: [grid]\n"
+    )
+    assert map_test(tmp_path, Path("css/x/t.html"), ["css"]).action == (
+        ACTION_ALREADY_MAPPED
+    )
+
+
+def test_map_test_refuses_files_it_cannot_edit(tmp_path: Path) -> None:
+    _write(tmp_path, "old/WEB_FEATURES.yml", "features:\n- name: x\n")
+    with pytest.raises(WebFeaturesYmlError, match="old/WEB_FEATURES.yml"):
+        map_test(tmp_path, Path("old/t.html"), ["y"])
+    _write(tmp_path, "empty/WEB_FEATURES.yml", "rules:\n")
+    with pytest.raises(WebFeaturesYmlError):
+        map_test(tmp_path, Path("empty/t.html"), ["y"])
+
+
+def test_classify_test_files(tmp_path: Path, mocker: MockerFixture) -> None:
+    assert classify_test_files(tmp_path, []) == {}
+    run = mocker.patch(
+        "wptgen.metadata.subprocess.run",
+        return_value=subprocess.CompletedProcess(
+            [], 0, json.dumps({"a.html": "testharness"}), ""
+        ),
+    )
+    assert classify_test_files(tmp_path, ["a.html"]) == {
+        "a.html": "testharness"
     }
-    with open(yml_file, "w", encoding="utf-8") as f:
-        yaml.dump(initial_data, f)
+    assert run.call_args.kwargs["cwd"] == str(tmp_path)
 
-    generated_paths = [
-        tmp_path / "existing.html",  # Already covered explicitly
-        tmp_path / "new_test.html",  # Not covered
-        tmp_path / "script.js",  # Covered by **/*.js
-    ]
-
-    update_web_features_yml(output_dir, "my_feature", generated_paths)
-
-    with open(yml_file, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-
-    files = next(f for f in data["features"] if f.get("name") == "my_feature")[
-        "files"
-    ]
-    assert "existing.html" in files
-    assert "new_test.html" in files
-    assert "**/*.js" in files
-    assert (
-        "script.js" not in files
-    )  # Should not be explicitly added since **/*.js covers it
+    run.return_value = subprocess.CompletedProcess([], 1, "", "ImportError\n")
+    with pytest.raises(WebFeaturesYmlError, match="ImportError"):
+        classify_test_files(tmp_path, ["a.html"])
