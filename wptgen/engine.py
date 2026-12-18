@@ -28,6 +28,11 @@ from wptgen.phases.coverage_audit import (
     provide_coverage_report,
     run_coverage_audit,
 )
+from wptgen.phases.mapping import (
+    REPORT_FILENAME,
+    MappingReport,
+    run_web_features_mapping,
+)
 from wptgen.phases.generation import run_test_generation
 from wptgen.phases.requirements_extraction import (
     run_requirements_extraction,
@@ -67,6 +72,8 @@ class WPTGenEngine:
         ), "cache_path must be set in configuration"
         self.cache_dir = Path(self.config.cache_path)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        # The last run's Phase 5 report, if it ran.
+        self.mapping_report: MappingReport | None = None
 
     def run_workflow(
         self, feature_id: str, disable_directory_inference: bool = False
@@ -163,6 +170,11 @@ class WPTGenEngine:
                         )
                         for item in tests_data
                     ]
+                    context.feature_mappings = {
+                        item["path"]: item["feature_mapping"]
+                        for item in tests_data
+                        if item.get("feature_mapping")
+                    }
             except Exception:
                 pass
         else:
@@ -184,6 +196,10 @@ class WPTGenEngine:
                 ]
 
         return context
+
+    def mapping_report_path(self) -> Path:
+        """Where Phase 5 writes its report."""
+        return self._state_dir() / REPORT_FILENAME
 
     def _state_dir(self) -> Path:
         state_dir = (
@@ -228,7 +244,12 @@ class WPTGenEngine:
         elif phase == WorkflowPhase.GENERATION and context.generated_tests:
             tests_json = state_dir / "generated_tests.json"
             tests_data = [
-                {"path": str(p), "content": c, "suggestion": s}
+                {
+                    "path": str(p),
+                    "content": c,
+                    "suggestion": s,
+                    "feature_mapping": context.feature_mappings.get(str(p)),
+                }
                 for p, c, s in context.generated_tests
             ]
             with open(tests_json, "w", encoding="utf-8") as f:
@@ -403,6 +424,20 @@ class WPTGenEngine:
             self._save_wpt_checkout(context)
         elif context.generated_tests:
             self.ui.success("Skipping Phase 4: Tests already generated.")
+
+        # Phase 5: Map generated tests to the feature in WEB_FEATURES.yml.
+        # Runs on resumed runs too; mapping an already mapped test is a no-op.
+        if (
+            context.generated_tests
+            and self.config.map_web_features
+            and not self.config.chromestatus
+        ):
+            self.mapping_report = run_web_features_mapping(
+                context, self.config, self.ui, self._state_dir()
+            )
+            if self.mapping_report.problems:
+                # Kept so --resume retries the mapping alone.
+                return context
 
         # Final cleanup of resume file on success
         self._get_resume_file_path(feature_id).unlink(missing_ok=True)

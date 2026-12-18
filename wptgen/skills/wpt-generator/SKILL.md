@@ -22,7 +22,7 @@ Extract the following elements from the `<test_suggestion>` XML snippet provided
 
 ### 2. Locate the Test Directory
 {% if has_feature_id %}
-Determine where this test belongs in the repository by finding the corresponding `WEB_FEATURES.yml` file.
+Determine where this test belongs in the repository by finding where the feature's existing tests live.
 1. Use the `search_feature_tests` tool with the `<feature_id>` to find existing tests for this feature.
 2. Review the output to determine the target directory.
 {% else %}
@@ -54,7 +54,8 @@ Before creating a new file, rigorously check if the test logic belongs in existi
 6. **Naming Conflicts:** If a file with the proposed name already exists, you MUST either append the new test logic to the existing file (if logically appropriate) or generate a new unique filename by incrementing a numerical suffix (e.g., changing `-001.html` to `-002.html`) to prevent overwriting existing work.
 7. **Existing Test Expansion:** If you detect that the core assertion of the WPT test suggestion is already present in an existing test (i.e. a test perfectly matching the test suggestion exists), you MUST ensure all specification edge cases, permutations, or multi-level DOM configurations are thoroughly exercised, and expand the existing test file as necessary instead of creating a redundant new test.
    - **Handling `.tentative` files:** If an existing `.tentative` file matches your test suggestion, append your new test cases directly to it. **Do NOT remove the `.tentative` suffix or rename the file** to "upgrade" it unless explicitly instructed to do so by the user.
-
+{% if has_feature_id %}8. **Keep Tests Isolated to the Feature:** Write tests that exercise `<feature_id>` alone wherever possible. Only add to an existing file that `search_feature_tests` returns for `<feature_id>`; if the closest existing file covers a different feature, create a new file instead.
+{% endif %}
 ### 5. Load References & Generate the Test
 **Before writing any code**, you MUST read the appropriate style guides to ensure correct formatting and syntax:
 - For general guidelines (apply to all): See [wpt_style_guide.md](references/wpt_style_guide.md)
@@ -95,6 +96,7 @@ Before completing the task, you MUST validate that the code you generated is syn
 ### 7. Finalizing
 - Ensure standard WPT scripts are included properly (if applicable) using absolute paths from the root server.
 - Ensure crashtests end with `-crash.html` if creating a new crashtest file.
-- **Do not edit `WEB_FEATURES.yml` files.**
+- **Do not edit `WEB_FEATURES.yml` files.**{% if maps_web_features %} wpt-gen maps every test you report to the feature after you finish, and checks the mapping with WPT's own tooling.{% endif %}
 - **Clean Up:** You MUST explicitly delete any temporary files you created in `.wpt-generator-tmp/` using the `delete_file` tool to ensure no temporary prototypes, scripts, or intermediate files are left behind in the repository.
+- **Report every file:** Call `report_generation_complete` with every test file you created or modified, including references and helper files.{% if maps_web_features %} In `feature_mappings`, give each test file (not references or helpers) the web feature IDs it covers. This is normally just `<feature_id>`. List another feature only when the test can't avoid exercising it, and say why in `reason`; a person reviews these.{% endif %}
 - Once the test is validated, your task is complete.

@@ -58,6 +58,10 @@ flowchart TD
         G --> H{{Generate WPT Tests}}
     end
 
+    subgraph Phase5[Phase 5: Web Features Mapping]
+        H --> M[Map Tests in WEB_FEATURES.yml]
+    end
+
     classDef llm fill:#4B0082,stroke:#333,stroke-width:2px;
     class E,F,H llm;
 ```
@@ -70,6 +74,7 @@ For an in-depth explanation of the internal logic, inputs, outputs, and LLM inte
 2.  **Phase 2: Requirements Extraction:** Uses an LLM to synthesize specification text into structured, granular technical requirements. Supports parallel and iterative extraction modes for complex specs.
 3.  **Phase 3: Coverage Audit:** Performs a delta analysis by comparing the synthesized requirements against the local test suite. This phase outputs an audit worksheet and high-level test suggestions.
 4.  **Phase 4: Test Generation:** Translates user-selected test suggestions into functional WPT-compliant code (Testharness, Reftests, or Crashtests) using an autonomous agent powered by `google-adk`, which leverages specialized file-system tools and style guide instructions.
+5.  **Phase 5: Web Features Mapping:** Maps each generated test to its web features in `WEB_FEATURES.yml`, after you confirm the mappings, and checks the result with WPT's web-features manifest. `--no-wf-yml-update` turns it off.
 
 ## Prerequisites
 
