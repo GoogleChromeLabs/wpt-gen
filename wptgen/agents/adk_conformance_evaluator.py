@@ -163,6 +163,7 @@ async def evaluate_conformance_with_adk(
             config.run_on_channel,
             include_run_tool=False,
             omit_search_feature_tests=True,
+            commands=config.commands,
         )
     )
     tools: list[Any] = [

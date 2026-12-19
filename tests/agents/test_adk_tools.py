@@ -29,8 +29,9 @@ from wptgen.agents.tools import (
     _validate_safe_path,
     create_agent_tools,
 )
-from wptgen.config import Config
+from wptgen.config import Config, WptCommands
 from wptgen.ui import UIProvider
+from wptgen.web_features_manifest import WebFeaturesManifestError
 
 
 def _create_mock_config(
@@ -44,6 +45,12 @@ def _create_mock_config(
         categories={},
         phase_model_mapping={},
     )
+
+
+# A raw log in which one test passed.
+_PASSING_LOG = json.dumps(
+    {"action": "test_end", "test": "/t.html", "status": "OK"}
+)
 
 
 def test_parse_test_results(tmp_path: Path) -> None:
@@ -390,12 +397,25 @@ def test_agent_tools_run_wpt_test(tmp_path: Path, mocker: Any) -> None:
     result = tool.func(str(wpt_root / "missing.html"))
     assert result["status"] == "error"
 
-    mock_run = mocker.patch("wptgen.agents.tools.subprocess.run")
+    log = {"text": _PASSING_LOG}
+
+    def fake_run(cmd: list[str], **_: Any) -> Any:
+        Path(cmd[cmd.index("--log-raw") + 1]).write_text(log["text"])
+        return mock_run.return_value
+
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run", side_effect=fake_run
+    )
     mock_run.return_value.returncode = 0
     mock_run.return_value.stdout = "success logs"
     mock_run.return_value.stderr = ""
     result = tool.func(str(test_file))
     assert result["status"] == "success"
+
+    log["text"] = ""
+    result = tool.func(str(test_file))
+    assert result["status"] == "error"
+    assert "no test results" in result["error"]
 
     mock_run.return_value.returncode = 1
     mocker.patch(
@@ -420,25 +440,255 @@ def test_agent_tools_run_wpt_test(tmp_path: Path, mocker: Any) -> None:
     assert result["status"] == "error"
 
 
-def test_agent_tools_search_feature_tests(tmp_path: Path, mocker: Any) -> None:
+def test_agent_tools_with_relative_wpt_path(
+    tmp_path: Path, mocker: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative root, as `wpt_path: ../wpt` in wpt-gen.yml gives, works."""
+    (tmp_path / "wpt").mkdir()
+    (tmp_path / "wpt" / "test.html").touch()
+    (tmp_path / "repo").mkdir()
+    monkeypatch.chdir(tmp_path / "repo")
+    tools = {
+        t.name: t
+        for t in create_agent_tools(
+            Path("../wpt"), MagicMock(spec=UIProvider), "chrome", "canary"
+        )
+    }
+    mock_run = mocker.patch("wptgen.agents.tools.subprocess.run")
+    mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+
+    assert tools["run_wpt_lint"].func("test.html")["status"] == "success"
+    assert tools["list_directory"].func(".")["status"] == "success"
+    assert mock_run.call_args.args[0][-1] == "./test.html"
+
+
+def test_agent_tools_run_wpt_test_reads_results_from_log(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """Failures matched by expected results still fail, whatever the exit."""
     wpt_root = tmp_path / "wpt"
     wpt_root.mkdir()
-
+    test_file = wpt_root / "test.html"
+    test_file.touch()
     tools = create_agent_tools(
         wpt_root, MagicMock(spec=UIProvider), "chrome", "canary"
     )
+    tool = next(t for t in tools if t.name == "run_wpt_test")
+    run: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        log = Path(cmd[cmd.index("--log-raw") + 1])
+        log.write_text("\n".join(json.dumps(e) for e in run["events"]))
+        return MagicMock(returncode=run["returncode"], stdout="", stderr="")
+
+    mocker.patch("wptgen.agents.tools.subprocess.run", side_effect=fake_run)
+    run["returncode"] = 0
+    run["events"] = [
+        {
+            "action": "test_status",
+            "test": "/test.html",
+            "subtest": "s1",
+            "status": "FAIL",
+            "expected": "FAIL",
+            "message": "assert_equals",
+        },
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    result = tool.func(str(test_file))
+    assert result["status"] == "failed"
+    assert "assert_equals" in result["failing_tests"]["/test.html"]
+
+    run["returncode"] = 1
+    run["events"] = [
+        {"action": "test_status", "test": "/test.html", "status": "PASS"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    assert tool.func(str(test_file))["status"] == "success"
+
+    run["returncode"] = 0
+    run["events"] = [
+        {
+            "action": "test_status",
+            "test": "/test.html",
+            "subtest": "s2",
+            "status": "NOTRUN",
+        },
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    result = tool.func(str(test_file))
+    assert result["status"] == "failed"
+    assert "NOTRUN" in result["failing_tests"]["/test.html"]
+
+    # A retry that passes doesn't hide an earlier failure, and a retry
+    # that crashes before test_end doesn't inherit the first run's OK.
+    run["events"] = [
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_status", "test": "/test.html", "status": "FAIL"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_status", "test": "/test.html", "status": "PASS"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+    assert tool.func(str(test_file))["status"] == "failed"
+    run["events"] = [
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+        {"action": "test_start", "test": "/test.html"},
+    ]
+    assert tool.func(str(test_file))["status"] == "error"
+
+    run["events"] = [
+        {"action": "test_end", "test": "/test.html", "status": "SKIP"}
+    ]
+    result = tool.func(str(test_file))
+    assert result["status"] == "error"
+    assert "skipped" in result["error"]
+
+    run["returncode"] = 1
+    run["events"] = []
+    assert tool.func(str(test_file))["status"] == "error"
+
+
+def test_agent_tools_run_wpt_test_with_configured_command(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """A configured runner gets its placeholders, folder and timeout."""
+    wpt_root = tmp_path / "wpt"
+    (wpt_root / "dom").mkdir(parents=True)
+    test_file = wpt_root / "dom" / "test.html"
+    test_file.touch()
+    commands = WptCommands(
+        test_command=["runner", "--log-raw={log_path}", "wpt/{test_path}"],
+        cwd=str(tmp_path),
+        test_timeout=180,
+    )
+    tools = create_agent_tools(
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        commands=commands,
+    )
+    tool = next(t for t in tools if t.name == "run_wpt_test")
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        events = [
+            {
+                "action": "test_status",
+                "test": "/dom/test.html",
+                "subtest": "s1",
+                "status": "FAIL",
+                "expected": "FAIL",
+            },
+            {"action": "test_end", "test": "/dom/test.html", "status": "OK"},
+        ]
+        log = Path(cmd[1].removeprefix("--log-raw="))
+        log.write_text("\n".join(json.dumps(e) for e in events))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run", side_effect=fake_run
+    )
+    assert tool.func(str(test_file))["status"] == "failed"
+    args, kwargs = mock_run.call_args
+    assert args[0][0] == "runner"
+    assert args[0][2] == "wpt/dom/test.html"
+    assert (kwargs["cwd"], kwargs["timeout"]) == (str(tmp_path), 180)
+
+
+def test_agent_tools_run_wpt_test_configured_command_without_log(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """A configured runner whose log has no test results is an error."""
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    test_file = wpt_root / "test.html"
+    test_file.touch()
+    tools = create_agent_tools(
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        commands=WptCommands(test_command=["runner", "{log_path}"]),
+    )
+    tool = next(t for t in tools if t.name == "run_wpt_test")
+    log_text = {"text": ""}
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        Path(cmd[1]).write_text(log_text["text"])
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mocker.patch("wptgen.agents.tools.subprocess.run", side_effect=fake_run)
+
+    result = tool.func(str(test_file))
+    assert result["status"] == "error"
+    assert "no test results" in result["error"]
+
+    log_text["text"] = json.dumps({"action": "suite_start"})
+    assert tool.func(str(test_file))["status"] == "error"
+
+
+def test_agent_tools_run_wpt_lint_with_configured_command(
+    tmp_path: Path, mocker: Any
+) -> None:
+    """A configured linter gets its placeholders, folder and timeout."""
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    test_file = wpt_root / "test.html"
+    test_file.touch()
+    commands = WptCommands(
+        lint_command=["lint", "--repo-root={wpt_path}", "{abs_test_path}"],
+        lint_timeout=30,
+    )
+    tools = create_agent_tools(
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        commands=commands,
+    )
+    tool = next(t for t in tools if t.name == "run_wpt_lint")
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run",
+        return_value=MagicMock(
+            returncode=1, stdout="test.html: bad", stderr=""
+        ),
+    )
+
+    result = tool.func(str(test_file))
+    assert result == {"status": "failed", "lint_output": "test.html: bad\n"}
+    args, kwargs = mock_run.call_args
+    root = wpt_root.resolve()
+    assert args[0] == ["lint", f"--repo-root={root}", str(root / "test.html")]
+    assert (kwargs["cwd"], kwargs["timeout"]) == (None, 30)
+
+
+def test_agent_tools_search_feature_tests(tmp_path: Path, mocker: Any) -> None:
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    manifest_path = tmp_path / "manifest.json"
+
+    tools = create_agent_tools(
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        web_features_manifest_path=manifest_path,
+    )
     tool = next(t for t in tools if t.name == "search_feature_tests")
 
-    mocker.patch(
+    mock_find = mocker.patch(
         "wptgen.agents.tools.find_feature_tests",
         return_value=[str(wpt_root / "a.html")],
     )
     result = tool.func("popover")
-    assert result["status"] == "success"
+    assert result == {"status": "success", "test_files": ["a.html"]}
+    mock_find.assert_called_once_with(str(wpt_root), "popover", manifest_path)
 
     mocker.patch("wptgen.agents.tools.find_feature_tests", return_value=[])
     result = tool.func("popover_missing")
     assert result["status"] == "success"
+    assert result["test_files"] == []
 
     mocker.patch(
         "wptgen.agents.tools.find_feature_tests",
@@ -446,6 +696,31 @@ def test_agent_tools_search_feature_tests(tmp_path: Path, mocker: Any) -> None:
     )
     result = tool.func("popover")
     assert result["status"] == "error"
+
+    mocker.patch(
+        "wptgen.agents.tools.find_feature_tests",
+        side_effect=WebFeaturesManifestError("bad manifest"),
+    )
+    result = tool.func("popover")
+    assert result == {"status": "error", "error": "bad manifest"}
+
+
+def test_agent_tools_search_feature_tests_without_manifest(
+    tmp_path: Path, mocker: Any
+) -> None:
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    tools = create_agent_tools(
+        wpt_root, MagicMock(spec=UIProvider), "chrome", "canary"
+    )
+    tool = next(t for t in tools if t.name == "search_feature_tests")
+    mock_find = mocker.patch("wptgen.agents.tools.find_feature_tests")
+
+    result = tool.func("popover")
+
+    assert result["status"] == "error"
+    assert "No web-features manifest" in result["error"]
+    mock_find.assert_not_called()
 
 
 def test_file_tools_search_file_contents(tmp_path: Path) -> None:
@@ -624,6 +899,7 @@ def test_agent_tools_run_wpt_lint_flag_injection(
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
     assert args[0] == ["./wpt", "lint", "./--dummy-flag.html"]
+    assert (kwargs["cwd"], kwargs["timeout"]) == (str(wpt_root.resolve()), 15)
 
 
 def test_agent_tools_run_wpt_test_flag_injection(
@@ -639,10 +915,13 @@ def test_agent_tools_run_wpt_test_flag_injection(
     )
     tool = next(t for t in tools if t.name == "run_wpt_test")
 
-    mock_run = mocker.patch("wptgen.agents.tools.subprocess.run")
-    mock_run.return_value.returncode = 0
-    mock_run.return_value.stdout = ""
-    mock_run.return_value.stderr = ""
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        Path(cmd[cmd.index("--log-raw") + 1]).write_text(_PASSING_LOG)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mock_run = mocker.patch(
+        "wptgen.agents.tools.subprocess.run", side_effect=fake_run
+    )
 
     result = tool.func(str(test_file))
 
@@ -653,3 +932,6 @@ def test_agent_tools_run_wpt_test_flag_injection(
     # '--log-raw', ..., 'chrome', './--dummy-flag.html']
     assert args[0][-1] == "./--dummy-flag.html"
     assert args[0][0:2] == ["./wpt", "run"]
+    assert args[0][2:6] == ["--channel", "canary", "--headless", "--log-raw"]
+    assert args[0][7:] == ["chrome", "./--dummy-flag.html"]
+    assert (kwargs["cwd"], kwargs["timeout"]) == (str(wpt_root.resolve()), 60)

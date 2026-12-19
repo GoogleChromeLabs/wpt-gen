@@ -17,6 +17,14 @@ wpt-gen generate [OPTIONS] WEB_FEATURE_ID
 | :--- | :--- |
 | `WEB_FEATURE_ID` | **Required.** The ID of the feature (e.g., `grid`, `popover`) as defined in the `web-features` repository. |
 
+### How existing tests are found
+
+`wpt-gen` reads WPT's own `WEB_FEATURES_MANIFEST.json` to find the tests mapped to a feature, so it always matches WPT's `WEB_FEATURES.yml` rules. At the start of each run it builds the manifest for the checkout's current state (HEAD plus any uncommitted changes) with `./wpt web-features-manifest`, or with the tools in `wpt_tools_path` when that is set.
+
+Manifests are cached per checkout state in `<cache>/web-features-manifest/` and reused by later runs. If the manifest can't be obtained, the run stops. Each run records the checkout it used (HEAD, uncommitted changes) in `wpt_checkout.json` in the state directory.
+
+After generation, `wpt-gen` maps each new test to the features the generator declared for it, asks you to confirm the mappings (flagging any beyond the target feature), and, if any `WEB_FEATURES.yml` changed, rebuilds the manifest to check the result (about a minute). The rebuilt manifest is saved with the run's outputs rather than cached.
+
 ### Options
 
 #### General Options
@@ -26,7 +34,7 @@ wpt-gen generate [OPTIONS] WEB_FEATURE_ID
 | `--wpt-dir` | `-w` | Override the path to the local web-platform-tests repository. | From config |
 | `--config` | `-c` | Path to a custom `wpt-gen.yml` file. | `~/.wpt-gen.yml` |
 | `--output-dir` | `-o` | Directory where generated tests will be saved. | Local WPT repo |
-| `--wf-yml-update` | | Update `WEB_FEATURES.yml` with generated tests. | |
+| `--wf-yml-update` / `--no-wf-yml-update` | | Map each generated test to the feature in its directory's `WEB_FEATURES.yml` (RFC 237 `rules:` format), then rebuild WPT's web-features manifest to check it. See [Phase 5](workflow-phases.md#phase-5-web-features-mapping-mappingpy). | On |
 | `--tentative` | | Generate test files with the `.tentative` flag. | |
 
 #### Execution Control
@@ -38,10 +46,11 @@ wpt-gen generate [OPTIONS] WEB_FEATURE_ID
 | `--suggestions-only` | Stop after generating test suggestions. Skip the actual test file generation. |
 | `--brief-suggestions` | Only generate test titles and descriptions for suggestions, omitting detailed test suggestions. |
 | `--yes-tokens` | Automatically confirm all prompts related to LLM token counts. |
-| `--yes-tests` | Automatically confirm and generate all proposed test suggestions without prompting. |
+| `--yes-tests` | Automatically confirm and generate all proposed test suggestions, and write their `WEB_FEATURES.yml` mappings, without prompting. |
 | `--yes-cache` | Automatically use the cache if it exists without prompting. |
 | `--no-cache` | Automatically ignore and overwrite the cache if it exists without prompting. |
 | `--max-parallel-requests` | Limit the number of concurrent asynchronous LLM requests. |
+| `--rebuild-manifest` | Build WPT's web-features manifest again instead of using the cached one for the checkout's current state. Not affected by `--no-cache`. |
 
 #### Model Configuration
 | Option | Description |

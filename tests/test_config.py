@@ -14,12 +14,15 @@
 
 """Tests for config.py."""
 
+import dataclasses
+import os
+import re
 import sys
 from pathlib import Path
 
 import pytest
 
-from wptgen.config import Config, load_config
+from wptgen.config import Config, WptCommands, expand_command, load_config
 
 
 def test_load_config_default_gemini_happy_path(
@@ -481,6 +484,184 @@ def test_load_config_audit_partition_size_validation(
             config_path="non_existent_dummy.yaml",
             audit_partition_size_override=-5,
         )
+
+
+def test_load_config_resolves_wpt_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A relative or `~` wpt_path, from the YAML or --wpt-dir, is resolved."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text("wpt_path: src/wpt\n", encoding="utf-8")
+
+    config = load_config(config_path=str(config_file))
+    assert config.wpt_path == str(tmp_path.resolve() / "src" / "wpt")
+
+    config = load_config(config_path=str(config_file), wpt_dir_override="~/wpt")
+    assert config.wpt_path == str(tmp_path.resolve() / "wpt")
+
+
+def test_load_config_commands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test and lint commands, their folder and timeouts come from the YAML."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text(
+        """
+test_command: [vpython3, run_wpt_tests.py, "--log-raw={log_path}",
+               "external/wpt/{test_path}"]
+lint_command: [vpython3, wpt, lint, --json, "--repo-root={wpt_path}",
+               "{abs_test_path}"]
+command_cwd: src
+test_timeout: 180
+lint_timeout: 30
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path=str(config_file))
+
+    assert config.commands == WptCommands(
+        test_command=[
+            "vpython3",
+            "run_wpt_tests.py",
+            "--log-raw={log_path}",
+            "external/wpt/{test_path}",
+        ],
+        lint_command=[
+            "vpython3",
+            "wpt",
+            "lint",
+            "--json",
+            "--repo-root={wpt_path}",
+            "{abs_test_path}",
+        ],
+        cwd=str(tmp_path.resolve() / "src"),
+        test_timeout=180,
+        lint_timeout=30,
+    )
+    default = load_config(config_path="non_existent_dummy.yaml")
+    assert default.commands == WptCommands(test_timeout=60, lint_timeout=15)
+    # The settings sit under their YAML keys, so `config show` lists those.
+    shown = dataclasses.asdict(config)
+    assert shown["command_cwd"] == str(tmp_path.resolve() / "src")
+    assert (shown["test_timeout"], shown["lint_timeout"]) == (180, 30)
+    assert "commands" not in shown
+
+
+def test_load_config_wpt_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """WPT's tools folder and the Python that runs them come from the YAML."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text(
+        "wpt_tools_path: third_party/wpt_tools/src\npython_command: vpython3\n",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_path=str(config_file))
+
+    assert config.wpt_tools_path == str(
+        tmp_path.resolve() / "third_party" / "wpt_tools" / "src"
+    )
+    assert config.python_command == ["vpython3"]
+    default = load_config(config_path="non_existent_dummy.yaml")
+    assert default.wpt_tools_path is None
+    assert default.python_command == [sys.executable]
+
+    config_file.write_text(
+        "python_command: [venv/bin/python, -B]\n", encoding="utf-8"
+    )
+    config = load_config(config_path=str(config_file))
+    assert config.python_command == [
+        str(tmp_path.resolve() / "venv" / "bin" / "python"),
+        "-B",
+    ]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Creating symlinks needs privileges"
+)
+def test_load_config_keeps_a_symlinked_python(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A virtualenv's python is a symlink; following it leaves the venv."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "venv" / "bin").mkdir(parents=True)
+    (tmp_path / "venv" / "bin" / "python").symlink_to(sys.executable)
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text(
+        "python_command: venv/bin/python\n", encoding="utf-8"
+    )
+
+    config = load_config(config_path=str(config_file))
+
+    assert config.python_command == [os.path.abspath("venv/bin/python")]
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "error"),
+    [
+        ("test_command: vpython3 run.py", "non-empty list of strings"),
+        ("test_command: []", "non-empty list of strings"),
+        ("lint_command: [wpt, 3]", "non-empty list of strings"),
+        ("lint_command: [wpt, '{log_path}']", "unknown placeholder"),
+        ("test_command: [run, '{log_path}', '{path}']", "unknown placeholder"),
+        ("test_command: [run, '{log_path!r}']", "unknown placeholder"),
+        ("test_command: [run, '{test_path}']", "must pass {log_path}"),
+        ("test_command: [run, '{log_path}']", "must pass {test_path} or"),
+        ("lint_command: [wpt, lint, '{wpt_path}']", "must pass {test_path} or"),
+        ("test_timeout: 0", "positive whole number"),
+        ("lint_timeout: 1.5", "positive whole number"),
+        ("lint_timeout: true", "positive whole number"),
+        ("command_cwd: [src]", "must be a path"),
+        ("wpt_tools_path: [src]", "must be a path"),
+        ("python_command: []", "python_command must be a command"),
+        ("python_command: [vpython3, 3]", "python_command must be a command"),
+    ],
+)
+def test_load_config_commands_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    yaml_text: str,
+    error: str,
+) -> None:
+    """Badly formed commands or timeouts fail at load."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-key")
+    config_file = tmp_path / "wpt-gen.yml"
+    config_file.write_text(yaml_text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=re.escape(error)):
+        load_config(config_path=str(config_file))
+
+
+def test_expand_command() -> None:
+    """Fills in placeholders and leaves other braces as written."""
+    values = {"test_path": "a/b.html", "log_path": "/tmp/log.json"}
+    assert expand_command(
+        [
+            "--log-raw={log_path}",
+            "external/wpt/{test_path}",
+            "{{test_path}}",
+            '{"a": 1}',
+            "}{",
+        ],
+        values,
+    ) == [
+        "--log-raw=/tmp/log.json",
+        "external/wpt/a/b.html",
+        "{test_path}",
+        '{"a": 1}',
+        "}{",
+    ]
 
 
 def test_get_model_info_for_phase() -> None:
