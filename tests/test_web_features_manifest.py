@@ -447,7 +447,7 @@ def test_resolve_build_timeout(
     real_run = subprocess.run
 
     def fake_run(cmd: list[str], **kwargs: Any) -> Any:
-        if cmd[0] == "./wpt":
+        if "web-features-manifest" in cmd:
             raise subprocess.TimeoutExpired(cmd, 1)
         return real_run(cmd, **kwargs)
 
