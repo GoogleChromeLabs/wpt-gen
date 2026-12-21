@@ -17,6 +17,7 @@
 import importlib.resources
 import logging
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +47,22 @@ DEFAULT_LLM_TIMEOUT = 600
 MIN_LLM_TIMEOUT = 10
 # Default partition size for requirement auditing
 DEFAULT_AUDIT_PARTITION_SIZE = 40
+# Default seconds one test run or one lint may take.
+WPT_RUN_TIMEOUT_SECONDS = 60
+WPT_LINT_TIMEOUT_SECONDS = 15
+
+# The placeholders `test_command` and `lint_command` may use.
+TEST_COMMAND_PLACEHOLDERS = {
+    "wpt_path",
+    "test_path",
+    "abs_test_path",
+    "log_path",
+}
+LINT_COMMAND_PLACEHOLDERS = {"wpt_path", "test_path", "abs_test_path"}
+# `{{` and `}}` are literal braces, and `{name}` is a placeholder. A name
+# followed by a format spec, conversion, attribute or index is matched too, so
+# it can be refused. Any other brace is left as written.
+_PLACEHOLDER = re.compile(r"\{\{|\}\}|\{([A-Za-z_]\w*)([!:.\[][^{}]*)?\}")
 
 DEFAULT_PROVIDER_MODELS = {
     "gemini": {
@@ -66,6 +83,90 @@ DEFAULT_PROVIDER_MODELS = {
 }
 
 
+@dataclass(frozen=True)
+class WptCommands:
+    """How tests are run and linted.
+
+    A command left unset is WPT's own `./wpt run` or `./wpt lint`, run in
+    `wpt_path`. A configured command runs in `cwd`, or the current folder.
+    """
+
+    test_command: list[str] | None = None
+    lint_command: list[str] | None = None
+    cwd: str | None = None
+    test_timeout: int = WPT_RUN_TIMEOUT_SECONDS
+    lint_timeout: int = WPT_LINT_TIMEOUT_SECONDS
+
+
+def expand_command(command: list[str], values: dict[str, str]) -> list[str]:
+    """Fills in a command's `{name}` placeholders, one argument at a time."""
+
+    def substitute(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token in ("{{", "}}"):
+            return token[0]
+        return values[match.group(1)]
+
+    return [_PLACEHOLDER.sub(substitute, arg) for arg in command]
+
+
+def _validate_command(
+    key: str, command: Any, placeholders: set[str]
+) -> list[str] | None:
+    """Checks a command: a list of strings with known placeholders."""
+    if command is None:
+        return None
+    if (
+        not isinstance(command, list)
+        or not command
+        or not all(isinstance(arg, str) for arg in command)
+    ):
+        raise ValueError(
+            f"CRITICAL: {key} must be a non-empty list of strings. "
+            f"Got: {command!r}"
+        )
+    used = set()
+    for arg in command:
+        for match in _PLACEHOLDER.finditer(arg):
+            name, rest = match.groups()
+            if name is None:
+                continue
+            if rest or name not in placeholders:
+                raise ValueError(
+                    f"CRITICAL: {key} has an unknown placeholder "
+                    f"'{match.group(0)}'. Known: "
+                    + ", ".join(f"{{{p}}}" for p in sorted(placeholders))
+                )
+            used.add(name)
+    if not used & {"test_path", "abs_test_path"}:
+        raise ValueError(
+            f"CRITICAL: {key} must pass {{test_path}} or {{abs_test_path}}, "
+            "since wpt-gen runs and lints one test at a time."
+        )
+    if "log_path" in placeholders and "log_path" not in used:
+        raise ValueError(
+            f"CRITICAL: {key} must pass {{log_path}}, where the runner "
+            "writes its raw log, since results are read from it."
+        )
+    return command
+
+
+def _validate_timeout(key: str, timeout: Any, default: int) -> int:
+    """Checks a configured timeout: a positive number of seconds."""
+    if timeout is None:
+        return default
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, int)
+        or timeout <= 0
+    ):
+        raise ValueError(
+            f"CRITICAL: {key} must be a positive whole number of seconds. "
+            f"Got: {timeout!r}"
+        )
+    return timeout
+
+
 @dataclass
 class Config:
     """Configuration object for WPT-Gen."""
@@ -81,6 +182,11 @@ class Config:
     model_override: str | None = None
     provider_options: dict[str, Any] = field(default_factory=dict)
     wpt_path: str | None = None
+    test_command: list[str] | None = None
+    lint_command: list[str] | None = None
+    command_cwd: str | None = None
+    test_timeout: int = WPT_RUN_TIMEOUT_SECONDS
+    lint_timeout: int = WPT_LINT_TIMEOUT_SECONDS
     library_mode: bool = False
     output_dir: str | None = None
     show_responses: bool = False
@@ -116,6 +222,17 @@ class Config:
     audit_partition_size: int = DEFAULT_AUDIT_PARTITION_SIZE
     temperature: float | None = None
     loaded_from: str | None = None
+
+    @property
+    def commands(self) -> WptCommands:
+        """How tests are run and linted, from the settings above."""
+        return WptCommands(
+            test_command=self.test_command,
+            lint_command=self.lint_command,
+            cwd=self.command_cwd,
+            test_timeout=self.test_timeout,
+            lint_timeout=self.lint_timeout,
+        )
 
     def get_model_for_phase(self, phase: WorkflowPhase | str) -> str | None:
         """Resolves the model name for a given workflow phase."""
@@ -345,7 +462,46 @@ def load_config(
                 f"Required when using the '{active_provider}' provider."
             )
 
-    wpt_path = wpt_dir_override or yaml_data.get("wpt_path", WPT_DEFAULT_PATH)
+    wpt_path_raw = wpt_dir_override or yaml_data.get(
+        "wpt_path", WPT_DEFAULT_PATH
+    )
+    # Resolved here so every user of `wpt_path` gets the same absolute path,
+    # whatever folder wpt-gen runs in afterwards.
+    wpt_path = (
+        str(Path(wpt_path_raw).expanduser().resolve()) if wpt_path_raw else None
+    )
+    command_cwd = yaml_data.get("command_cwd")
+    if command_cwd is not None and not isinstance(command_cwd, str):
+        raise ValueError(
+            f"CRITICAL: command_cwd must be a path. Got: {command_cwd!r}"
+        )
+    commands = WptCommands(
+        test_command=_validate_command(
+            "test_command",
+            yaml_data.get("test_command"),
+            TEST_COMMAND_PLACEHOLDERS,
+        ),
+        lint_command=_validate_command(
+            "lint_command",
+            yaml_data.get("lint_command"),
+            LINT_COMMAND_PLACEHOLDERS,
+        ),
+        cwd=(
+            str(Path(command_cwd).expanduser().resolve())
+            if command_cwd
+            else None
+        ),
+        test_timeout=_validate_timeout(
+            "test_timeout",
+            yaml_data.get("test_timeout"),
+            WPT_RUN_TIMEOUT_SECONDS,
+        ),
+        lint_timeout=_validate_timeout(
+            "lint_timeout",
+            yaml_data.get("lint_timeout"),
+            WPT_LINT_TIMEOUT_SECONDS,
+        ),
+    )
     output_dir_raw = output_dir_override or yaml_data.get("output_dir")
     output_dir = validate_output_dir(output_dir_raw) if output_dir_raw else None
 
@@ -451,6 +607,11 @@ def load_config(
         default_model=default_model,
         api_key=api_key,
         wpt_path=wpt_path,
+        test_command=commands.test_command,
+        lint_command=commands.lint_command,
+        command_cwd=commands.cwd,
+        test_timeout=commands.test_timeout,
+        lint_timeout=commands.lint_timeout,
         categories=categories,
         phase_model_mapping=phase_model_mapping,
         model_override=model_override,

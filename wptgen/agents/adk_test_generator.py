@@ -69,7 +69,7 @@ async def generate_test_with_adk(
         model_string = f"openai/{model_string}"
     if not config.wpt_path:
         raise ValueError("WPT path is required to generate tests.")
-    wpt_root = Path(config.wpt_path)
+    wpt_root = Path(config.wpt_path).resolve()
 
     # We need to extract the paths from the agent's final tool call.
     generated_paths: list[str] = []
@@ -94,6 +94,7 @@ async def generate_test_with_adk(
             config.run_on_channel,
             include_run_tool=not config.skip_run,
             omit_search_feature_tests=(context.feature_id is None),
+            commands=config.commands,
         )
     )
     tools.append(FunctionTool(func=report_generation_complete))
