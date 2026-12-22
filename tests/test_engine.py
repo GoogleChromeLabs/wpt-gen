@@ -14,6 +14,7 @@
 
 """Tests for engine.py."""
 
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +24,8 @@ from pytest_mock import MockerFixture
 from wptgen.config import Config
 from wptgen.engine import WPTGenEngine
 from wptgen.models import WorkflowContext, WorkflowError, WorkflowPhase
+from wptgen.phases.mapping import MappingReport
+from wptgen.web_features_manifest import ResolvedManifest, WPTCheckout
 
 
 @pytest.fixture
@@ -583,3 +586,121 @@ def test_engine_isolated_import() -> None:
         text=True,
     )
     assert result.returncode == 0, f"Import failed: {result.stderr}"
+
+
+@pytest.mark.asyncio
+async def test_run_async_workflow_records_wpt_checkout(
+    engine: WPTGenEngine, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """Context assembly's manifest and checkout state are saved for provenance."""
+    engine.config.state_dir = str(tmp_path / "state")
+    engine.config.suggestions_only = True
+    manifest = ResolvedManifest(
+        path="/cache/abc.json",
+        created_at="2026-11-16T00:00:00+00:00",
+        checkout=WPTCheckout(root="/wpt", head="abc", dirty=False),
+    )
+    context = WorkflowContext(
+        feature_id="feat-id", web_features_manifest=manifest
+    )
+    mocker.patch("wptgen.engine.run_context_assembly", return_value=context)
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value="reqs",
+    )
+    mocker.patch("wptgen.engine.run_coverage_audit", return_value="audit")
+
+    await engine._run_async_workflow("feat-id")
+
+    saved = json.loads(
+        (tmp_path / "state" / "wpt_checkout.json").read_text(encoding="utf-8")
+    )
+    assert ResolvedManifest.from_dict(saved) == manifest
+
+
+@pytest.mark.asyncio
+async def test_run_async_workflow_without_manifest_writes_no_checkout(
+    engine: WPTGenEngine, mocker: MockerFixture, tmp_path: Path
+) -> None:
+    """Library mode has no local checkout, so there is nothing to record."""
+    engine.config.state_dir = str(tmp_path / "state")
+    engine.config.suggestions_only = True
+    mocker.patch(
+        "wptgen.engine.run_context_assembly",
+        return_value=WorkflowContext(feature_id="feat-id"),
+    )
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value="reqs",
+    )
+    mocker.patch("wptgen.engine.run_coverage_audit", return_value="audit")
+
+    await engine._run_async_workflow("feat-id")
+
+    assert not (tmp_path / "state" / "wpt_checkout.json").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("map_web_features", "chromestatus", "generated", "expect_call"),
+    [
+        (True, False, [("t.html", "c", "s")], True),
+        (False, False, [("t.html", "c", "s")], False),
+        (True, True, [("t.html", "c", "s")], False),
+        (True, False, [], False),
+    ],
+)
+async def test_phase_5_maps_generated_tests(
+    engine: WPTGenEngine,
+    mocker: MockerFixture,
+    map_web_features: bool,
+    chromestatus: bool,
+    generated: list[tuple[str, str, str]],
+    expect_call: bool,
+) -> None:
+    """Phase 5 runs after generation unless turned off or on ChromeStatus IDs."""
+    engine.config.map_web_features = map_web_features
+    engine.config.chromestatus = chromestatus
+    context = WorkflowContext(feature_id="feat-id")
+    mocker.patch("wptgen.engine.run_context_assembly", return_value=context)
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value="reqs",
+    )
+    mocker.patch("wptgen.engine.run_coverage_audit", return_value="audit")
+    mocker.patch("wptgen.engine.run_test_generation", return_value=generated)
+    mapping = mocker.patch("wptgen.engine.run_web_features_mapping")
+
+    await engine._run_async_workflow("feat-id")
+
+    assert mapping.called is expect_call
+    if expect_call:
+        args = mapping.call_args.args
+        assert args[0].generated_tests == generated
+        assert args[3] == engine._state_dir()
+
+
+@pytest.mark.asyncio
+async def test_phase_5_problems_keep_resume_state(
+    engine: WPTGenEngine, mocker: MockerFixture
+) -> None:
+    """Mapping problems don't fail the run, but --resume can retry them."""
+    context = WorkflowContext(feature_id="feat-id")
+    mocker.patch("wptgen.engine.run_context_assembly", return_value=context)
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value="reqs",
+    )
+    mocker.patch("wptgen.engine.run_coverage_audit", return_value="audit")
+    mocker.patch(
+        "wptgen.engine.run_test_generation",
+        return_value=[("t.html", "c", "s")],
+    )
+    report = MappingReport(feature_id="feat-id", problems=["not mapped"])
+    mocker.patch("wptgen.engine.run_web_features_mapping", return_value=report)
+
+    result = await engine._run_async_workflow("feat-id")
+
+    assert result.generated_tests
+    assert engine.mapping_report is report
+    assert engine._get_resume_file_path("feat-id").exists()

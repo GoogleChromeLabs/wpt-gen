@@ -167,6 +167,32 @@ def _validate_timeout(key: str, timeout: Any, default: int) -> int:
     return timeout
 
 
+def _validate_python_command(command: Any) -> list[str]:
+    """Checks `python_command`: a command name, or a list of arguments.
+
+    A program given as a path is made absolute, since the command runs in
+    `wpt_path`; symlinks are kept, so a virtualenv's Python stays in it. A
+    bare name is looked up on `PATH`.
+    """
+    if command is None:
+        return [sys.executable]
+    if isinstance(command, str):
+        command = [command]
+    if (
+        not isinstance(command, list)
+        or not command
+        or not all(isinstance(arg, str) and arg for arg in command)
+    ):
+        raise ValueError(
+            "CRITICAL: python_command must be a command or a non-empty list "
+            f"of strings. Got: {command!r}"
+        )
+    program = command[0]
+    if "/" in program or os.sep in program:
+        program = os.path.abspath(os.path.expanduser(program))
+    return [program, *command[1:]]
+
+
 @dataclass
 class Config:
     """Configuration object for WPT-Gen."""
@@ -182,6 +208,10 @@ class Config:
     model_override: str | None = None
     provider_options: dict[str, Any] = field(default_factory=dict)
     wpt_path: str | None = None
+    # The folder holding WPT's `tools/`, if not `wpt_path`.
+    wpt_tools_path: str | None = None
+    # The Python that runs WPT's tools.
+    python_command: list[str] = field(default_factory=lambda: [sys.executable])
     test_command: list[str] | None = None
     lint_command: list[str] | None = None
     command_cwd: str | None = None
@@ -198,6 +228,8 @@ class Config:
     brief_suggestions: bool = False
     resume: bool = False
     skip_run: bool = False
+    # Phase 5: map generated tests in WEB_FEATURES.yml (--no-wf-yml-update).
+    map_web_features: bool = True
     max_retries: int = 3
     timeout: int = DEFAULT_LLM_TIMEOUT
     cache_path: str | None = None
@@ -216,6 +248,8 @@ class Config:
     include_thoughts: bool = False
     tentative: bool = False
     save_traces: bool = False
+    # Ignore the cached web-features manifest.
+    rebuild_web_features_manifest: bool = False
     resume_from: WorkflowPhase | None = None
     state_dir: str | None = None
     max_parallel_requests: int = 10
@@ -387,6 +421,7 @@ def load_config(
     run_on_browser_override: BrowserType | None = None,
     run_on_channel_override: BrowserChannel | None = None,
     temperature_override: float | None = None,
+    rebuild_manifest_override: bool = False,
 ) -> Config:
     """
     Loads configuration from YAML and environment variables.
@@ -470,6 +505,14 @@ def load_config(
     wpt_path = (
         str(Path(wpt_path_raw).expanduser().resolve()) if wpt_path_raw else None
     )
+    wpt_tools_path = yaml_data.get("wpt_tools_path")
+    if wpt_tools_path is not None and not isinstance(wpt_tools_path, str):
+        raise ValueError(
+            f"CRITICAL: wpt_tools_path must be a path. Got: {wpt_tools_path!r}"
+        )
+    if wpt_tools_path:
+        wpt_tools_path = str(Path(wpt_tools_path).expanduser().resolve())
+    python_command = _validate_python_command(yaml_data.get("python_command"))
     command_cwd = yaml_data.get("command_cwd")
     if command_cwd is not None and not isinstance(command_cwd, str):
         raise ValueError(
@@ -607,6 +650,8 @@ def load_config(
         default_model=default_model,
         api_key=api_key,
         wpt_path=wpt_path,
+        wpt_tools_path=wpt_tools_path,
+        python_command=python_command,
         test_command=commands.test_command,
         lint_command=commands.lint_command,
         command_cwd=commands.cwd,
@@ -651,6 +696,7 @@ def load_config(
         include_thoughts=include_thoughts,
         tentative=tentative,
         save_traces=save_traces,
+        rebuild_web_features_manifest=rebuild_manifest_override,
         resume_from=resume_from,
         state_dir=state_dir,
         audit_partition_size=audit_partition_size,
