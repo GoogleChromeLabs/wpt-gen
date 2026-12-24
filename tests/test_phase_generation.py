@@ -15,6 +15,7 @@
 """Tests for the generation phase."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -32,14 +33,40 @@ from wptgen.web_features_manifest import ResolvedManifest, WPTCheckout
 pytest.importorskip("google.adk")
 
 
+REQUIREMENTS: list[dict[str, Any]] = [
+    {
+        "id": "R1",
+        "category": "C",
+        "description": "Throws",
+        "status": "uncovered",
+    },
+    {
+        "id": "R2",
+        "category": "C",
+        "description": "Exists",
+        "status": "covered",
+        "tests": ["a.html"],
+    },
+]
+SUGGESTION: dict[str, Any] = {
+    "requirement_id": "R1",
+    "category": "Error Scenarios",
+    "description": "go() throws a TypeError",
+    "spec_quote": "throw a TypeError",
+    "spec_url": "http://spec#go",
+    "anchors": ["dom-go"],
+}
+
+
 @pytest.mark.asyncio
 async def test_run_test_generation_satisfied(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
 ) -> None:
-    """Test test generation when audit status is SATISFIED."""
+    """No uncovered requirements means nothing to generate."""
     context = WorkflowContext(
         feature_id="feat",
-        audit_response="<status>SATISFIED</status>",
+        audit_response="audit",
+        requirements=[dict(r, status="covered") for r in REQUIREMENTS],
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
     )
     jinja_env = MagicMock()
@@ -59,10 +86,13 @@ async def test_run_test_generation_satisfied(
 async def test_run_test_generation_no_suggestions(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
 ) -> None:
-    """Test test generation when no suggestions are found in audit response."""
+    """Requirements without audit verdicts are reported, not treated as
+    satisfied."""
     context = WorkflowContext(
         feature_id="feat",
-        audit_response="no suggestions here",
+        audit_response="no worksheet here",
+        requirements=[{"id": "R1", "category": "C", "description": "D"}],
+        test_suggestions=[SUGGESTION],
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
     )
     jinja_env = MagicMock()
@@ -73,7 +103,7 @@ async def test_run_test_generation_no_suggestions(
 
     assert not res
     mock_ui.warning.assert_called_once_with(
-        "No valid <test_suggestion> blocks found in the LLM response."
+        "No audit verdicts found for the requirements."
     )
 
 
@@ -82,14 +112,12 @@ async def test_run_test_generation_none_selected(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
 ) -> None:
     """Test test generation when user rejects all suggestions."""
-    suggestion_xml = (
-        "<test_suggestion><title>T1</title>"
-        "<description>D1</description></test_suggestion>"
-    )
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
-        audit_response=suggestion_xml,
+        audit_response="audit",
+        requirements=REQUIREMENTS,
+        test_suggestions=[SUGGESTION],
     )
     jinja_env = MagicMock()
 
@@ -110,17 +138,15 @@ async def test_run_test_generation_adk(
     mock_llm: MagicMock,
     mocker: MockerFixture,
 ) -> None:
-    """Test that ADK generation branches correctly and calls
-    _generate_adk_loop.
-    """
-    suggestion_xml = (
-        "<test_suggestion><title>T1</title>"
-        "<description>D1</description></test_suggestion>"
-    )
+    """Approved suggestions reach the generator as XML built by wpt-gen,
+    not the audit's own copies."""
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "D", ["url"]),
-        audit_response=f"<audit_worksheet>W</audit_worksheet>{suggestion_xml}",
+        audit_response="<test_suggestions><test_suggestion><description>Copy"
+        "</description></test_suggestion></test_suggestions>",
+        requirements=REQUIREMENTS,
+        test_suggestions=[SUGGESTION],
     )
     mock_ui.confirm.return_value = True
 
@@ -133,8 +159,12 @@ async def test_run_test_generation_adk(
         context, mock_config, mock_llm, mock_ui, jinja_env
     )
 
-    assert mock_adk.called
     assert not results
+    approved = mock_adk.call_args.args[0]
+    assert len(approved) == 1
+    assert "go() throws a TypeError" in approved[0]
+    assert "<spec_quote>throw a TypeError</spec_quote>" in approved[0]
+    assert "Copy" not in approved[0]
 
 
 @pytest.mark.asyncio

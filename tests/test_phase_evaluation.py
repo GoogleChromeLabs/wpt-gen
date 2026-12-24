@@ -27,6 +27,7 @@ from wptgen.agents.adk_evaluator import EvaluatorStrategy
 from wptgen.agents.streaming import TokenUsage
 from wptgen.config import DEFAULT_EVALUATOR_CACHE_DIR, Config
 from wptgen.context import slug_for_spec_url
+from wptgen.models import WorkflowError
 from wptgen.phases.evaluation import (
     ConformanceSection,
     EvaluationReportRenderer,
@@ -1070,14 +1071,19 @@ async def test_run_evaluation_without_spec_skips_conformance(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extraction",
+    [{"return_value": None}, {"side_effect": WorkflowError("timeout")}],
+)
 async def test_run_evaluation_with_spec_renders_skipped_when_extraction_fails(
     wpt_root_with_test: tuple[Path, Path],
     evaluation_config: Config,
     mock_ui: MagicMock,
     tmp_path: Path,
     mocker: MockerFixture,
+    extraction: dict[str, Any],
 ) -> None:
-    """If extraction returns None (fetch failed), conformance is omitted but
+    """If a spec can't be fetched or extracted, conformance is omitted but
     the raw-strategy report still writes."""
     _, test_path = wpt_root_with_test
     output_dir = tmp_path / "out"
@@ -1104,7 +1110,7 @@ async def test_run_evaluation_with_spec_renders_skipped_when_extraction_fails(
     )
     mocker.patch(
         "wptgen.phases.evaluation._extract_requirements_for_spec",
-        new=AsyncMock(return_value=None),
+        new=AsyncMock(**extraction),
     )
 
     report_path = await run_evaluation(

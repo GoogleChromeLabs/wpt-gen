@@ -39,7 +39,7 @@ from wptgen.config import (
 )
 from wptgen.context import fetch_and_slice_spec
 from wptgen.llm import get_llm_client
-from wptgen.models import WorkflowContext
+from wptgen.models import WorkflowContext, WorkflowError
 from wptgen.phases.requirements_extraction import run_requirements_extraction
 from wptgen.ui import UIProvider
 from wptgen.utils import locate_snippet, read_test_source
@@ -293,12 +293,16 @@ async def _gather_spec_requirements(
     """
     gathered: list[SpecRequirements] = []
     for spec_url in spec_urls:
-        requirements_xml = await _extract_requirements_for_spec(
-            spec_url=spec_url,
-            config=config,
-            jinja_env=jinja_env,
-            ui=ui,
-        )
+        try:
+            requirements_xml = await _extract_requirements_for_spec(
+                spec_url=spec_url,
+                config=config,
+                jinja_env=jinja_env,
+                ui=ui,
+            )
+        except WorkflowError as e:
+            ui.warning(f"Skipping conformance against {spec_url}: {e}")
+            continue
         if requirements_xml:
             gathered.append(
                 SpecRequirements(

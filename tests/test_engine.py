@@ -641,6 +641,60 @@ async def test_run_async_workflow_without_manifest_writes_no_checkout(
 
 
 @pytest.mark.asyncio
+async def test_run_async_workflow_saves_built_suggestions(
+    engine: WPTGenEngine,
+    mock_ui: MagicMock,
+    mocker: MockerFixture,
+    tmp_path: Path,
+) -> None:
+    """The audit's uncovered rows become the saved suggestions, and a
+    different number of suggestions from the audit itself is reported."""
+    engine.config.state_dir = str(tmp_path / "state")
+    engine.config.suggestions_only = True
+    mocker.patch(
+        "wptgen.engine.run_context_assembly",
+        return_value=WorkflowContext(feature_id="feat-id"),
+    )
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value=(
+            '<requirement id="R1"><category>C</category>'
+            "<description>D1</description></requirement>"
+            '<requirement id="R2"><category>C</category>'
+            "<description>D2</description></requirement>"
+        ),
+    )
+    mocker.patch(
+        "wptgen.engine.run_coverage_audit",
+        return_value=(
+            "<audit_worksheet>\nR1: D1 -> [UNCOVERED]\n"
+            "R2: D2 -> [UNCOVERED]\n</audit_worksheet>"
+            "<test_suggestions><test_suggestion><description>D1"
+            "</description></test_suggestion></test_suggestions>"
+        ),
+    )
+    mocker.patch("wptgen.engine.provide_coverage_report", return_value=None)
+
+    context = await engine._run_async_workflow("feat-id")
+
+    saved = json.loads(
+        (tmp_path / "state" / "test_suggestions.json").read_text()
+    )
+    assert [s["requirement_id"] for s in saved["suggestions"]] == ["R1", "R2"]
+    assert saved["suggestions"] == context.test_suggestions
+    requirements = json.loads(
+        (tmp_path / "state" / "requirements.json").read_text()
+    )["requirements"]
+    assert [r["status"] for r in requirements] == ["uncovered", "uncovered"]
+    assert "wrote 1 test suggestion(s) for 2 uncovered" in (
+        mock_ui.warning.call_args.args[0]
+    )
+    hydrated = engine._hydrate_context("feat-id")
+    assert hydrated.requirements == context.requirements
+    assert hydrated.test_suggestions == context.test_suggestions
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("map_web_features", "chromestatus", "generated", "expect_call"),
     [

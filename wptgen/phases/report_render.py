@@ -53,20 +53,34 @@ def parse_audit_worksheet(worksheet_text: str) -> list[RequirementAudit]:
     [Category Name]
     R1: Requirement text -> [COVERED by file.html]
     R2: Requirement text -> [UNCOVERED]
+
+    A row can also be a list item, have a bold id, span lines, or have a note
+    after its status.
     """
     results = []
     current_category = "Uncategorized"
 
     # Regex to match lines like "R1: text -> [COVERED by file.html]"
+    row_start = r"^(?:[-*]\s+)?\**(R\d+)\**:\**\s*"
+    row_start_re = re.compile(row_start)
     row_re = re.compile(
-        r"^(R\d+):\s*(.*?)\s*->\s*\[(COVERED|UNCOVERED)(?:\s*by\s*(.*))?\]$"
+        row_start + r"(.*?)\s*->\s*\[(COVERED|UNCOVERED)(?:\s*by\s*([^\]]*))?\]"
     )
 
-    for line in worksheet_text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    lines: list[str] = []
+    for line in filter(None, map(str.strip, worksheet_text.splitlines())):
+        # A row without a status yet continues on the next line.
+        if (
+            lines
+            and row_start_re.match(lines[-1])
+            and not row_re.match(lines[-1])
+            and not row_start_re.match(line)
+        ):
+            lines[-1] += f" {line}"
+        else:
+            lines.append(line)
 
+    for line in lines:
         # Check if it's a category header
         if line.startswith("[") and line.endswith("]") and "->" not in line:
             current_category = line[1:-1].strip()

@@ -189,8 +189,13 @@ class WorkflowContext:
     explainer_contents: dict[str, str] | None = None
     wpt_context: WPTContext | None = None
     requirements_xml: str | None = None
+    # The extracted requirements, with each one's audit `status` and cited
+    # `tests` once the audit has run.
+    requirements: list[dict[str, Any]] = field(default_factory=list)
     audit_response: str | None = None
     suggestions: list[str] = field(default_factory=list)
+    # One per uncovered requirement, built by wpt-gen after the audit.
+    test_suggestions: list[dict[str, Any]] = field(default_factory=list)
     approved_suggestions_xml: list[str] = field(default_factory=list)
     mdn_contents: list[str] | None = None
     generated_tests: list[tuple[Path, str, str]] | None = None
@@ -213,8 +218,10 @@ class WorkflowContext:
                 self.wpt_context.to_dict() if self.wpt_context else None
             ),
             "requirements_xml": self.requirements_xml,
+            "requirements": self.requirements,
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
+            "test_suggestions": self.test_suggestions,
             "approved_suggestions_xml": self.approved_suggestions_xml,
             "mdn_contents": self.mdn_contents,
             "generated_tests": (
@@ -273,8 +280,10 @@ class WorkflowContext:
             explainer_contents=data.get("explainer_contents"),
             wpt_context=wpt_context,
             requirements_xml=data.get("requirements_xml"),
+            requirements=data.get("requirements") or [],
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),
+            test_suggestions=data.get("test_suggestions") or [],
             approved_suggestions_xml=data.get("approved_suggestions_xml", []),
             mdn_contents=data.get("mdn_contents"),
             generated_tests=generated_tests,

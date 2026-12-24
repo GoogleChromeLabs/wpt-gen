@@ -15,7 +15,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 
 *   **Responsibility:** Synthesizes specification text into structured, granular technical requirements. It supports parallel, categorized, and iterative extraction modes for complex or large specs.
 *   **Inputs:** `WorkflowContext` (containing the spec context), `Config`, `LLMClient`, `UIProvider`, `jinja_env`, and an optional cache directory `Path`.
-*   **Outputs:** A string of XML containing the extracted requirements, which is then attached to `WorkflowContext.requirements_xml`.
+*   **Outputs:** A string of XML containing the extracted requirements, which is then attached to `WorkflowContext.requirements_xml`. The same requirements are kept as structured data in `WorkflowContext.requirements` and `requirements.json`, each with a verbatim `spec_quote`, the spec URL the quote was found in and the spec `anchors` it falls under: those inside the quote, and the nearest definition or heading id before it if the quote's first paragraph has none.
 *   **LLM Integration:** Uses the LLM extensively to process the raw HTML/text of the spec and transform normative statements into isolated, testable requirements. It utilizes three different versions of prompts depending on configuration flags:
     *   **Categorized (Default):** Extracts requirements mapped to logical categories (e.g., API behavior, security, IDL).
         *   **System Prompt:** `requirements_extraction_categorized_system.jinja`
@@ -26,20 +26,21 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
     *   **Single Prompt (via `--single-prompt-requirements` flag):** A simpler approach attempting extraction in a single pass without categorization.
         *   **System Prompt:** `requirements_extraction_system.jinja`
         *   **User Prompt:** `requirements_extraction.jinja`
+    *   A request that still fails after the LLM client's retries fails the phase; a failed category is never treated as one with no requirements.
 
 ## Phase 3: Coverage Audit (`coverage_audit.py`)
 
 *   **Responsibility:** Performs a delta analysis by comparing the synthesized requirements against the local test suite. This phase identifies gaps in coverage and produces high-level test suggestions.
 *   **Inputs:** `WorkflowContext` (with requirements and local test tree), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
-*   **Outputs:** A string of XML representing the audit response (including missing test suggestions), saved to `WorkflowContext.audit_response`.
-*   **LLM Integration:** Uses the LLM to cross-reference extracted requirements with existing test files to intelligently determine what new tests are needed. It automatically partitions requirements into chunks (e.g., `max_threshold=40`) to remain within context limits.
+*   **Outputs:** A string of XML representing the audit response, saved to `WorkflowContext.audit_response`. wpt-gen parses the worksheet in it once, into each requirement's `status` (`covered` or `uncovered`) and cited `tests` in `requirements.json`. It then builds one test suggestion per uncovered requirement, instead of using the suggestions the audit writes, and warns if the audit wrote a different number. The suggestions keep their requirement's id, quote, spec URL and anchors, and are saved to `WorkflowContext.test_suggestions` and, beside the audit response, to `test_suggestions.json`.
+*   **LLM Integration:** Uses the LLM to cross-reference extracted requirements with existing test files to intelligently determine what new tests are needed. It automatically partitions requirements into chunks (e.g., `max_threshold=40`) to remain within context limits. The phase fails if any partition's request fails, or if the merged worksheet doesn't have exactly one row per requirement.
     *   **System Prompt:** `coverage_audit_system.jinja`
     *   **User Prompt:** `coverage_audit.jinja`
 
 ## Phase 4: Test Generation (`generation.py`)
 
 *   **Responsibility:** Translates user-selected test suggestions into functional WPT-compliant code (e.g., JavaScript tests, Reftests, or Crashtests) using specific style guide instructions.
-*   **Inputs:** `WorkflowContext` (with the audit response/test suggestions), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
+*   **Inputs:** `WorkflowContext` (with the audit response and `test_suggestions`), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
 *   **Outputs:** A list of generated test files, each represented as a tuple of `(Path, string content, suggestion_xml)`. Saves the initial versions of these files to disk.
 *   **LLM Integration:** The LLM receives the test suggestion, WPT authoring guidelines, and relevant spec context to generate valid, idiomatic code for the new test files.
     *   **System Prompt:** `test_generation_system.jinja`

@@ -60,12 +60,17 @@ def test_workflow_context_from_dict_legacy_spec_contents_no_metadata() -> None:
     assert context.spec_contents == {"unknown": "Legacy spec content string"}
 
 
-def test_workflow_context_round_trips_spec_anchors() -> None:
+def test_workflow_context_round_trips_structured_data() -> None:
     context = WorkflowContext(
         feature_id="feat",
         spec_anchors={"https://spec/": [(0, "intro"), (42, "dom-x-go")]},
+        requirements=[{"id": "R1", "status": "uncovered"}],
+        test_suggestions=[{"requirement_id": "R1"}],
     )
 
     data = json.loads(json.dumps(context.to_dict()))
+    restored = WorkflowContext.from_dict(data)
 
-    assert WorkflowContext.from_dict(data).spec_anchors == context.spec_anchors
+    assert restored.spec_anchors == context.spec_anchors
+    assert restored.requirements == context.requirements
+    assert restored.test_suggestions == context.test_suggestions

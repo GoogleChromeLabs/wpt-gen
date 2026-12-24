@@ -28,12 +28,9 @@ from wptgen.models import (
     WorkflowPhase,
 )
 from wptgen.phases.context_assembly import resolve_web_features_manifest
+from wptgen.phases.suggestions import audit_rows, to_suggestion_xml
 from wptgen.ui import UIProvider
-from wptgen.utils import (
-    extract_xml_tag,
-    get_next_available_root,
-    parse_suggestions,
-)
+from wptgen.utils import extract_xml_tag, get_next_available_root
 
 
 async def run_test_generation(
@@ -67,9 +64,12 @@ async def run_test_generation(
     assert context.audit_response is not None
     assert context.metadata is not None
 
-    # Check for satisfaction status
-    status = extract_xml_tag(context.audit_response, "status")
-    if status and status.strip() == "SATISFIED":
+    rows = audit_rows(context)
+    if not rows:
+        ui.warning("No audit verdicts found for the requirements.")
+        return []
+
+    if not context.test_suggestions:
         ui.success("All identified test requirements have been satisfied.")
         ui.info(
             "No new test suggestions were generated because existing coverage "
@@ -78,32 +78,20 @@ async def run_test_generation(
         return []
 
     # Display the audit worksheet in a formatted table
-    audit_worksheet = extract_xml_tag(context.audit_response, "audit_worksheet")
-    if audit_worksheet:
-        ui.report_audit_worksheet(audit_worksheet)
+    ui.report_audit_worksheet(rows)
 
-    suggestions = parse_suggestions(context.audit_response)
-
-    if not suggestions:
-        ui.warning(
-            "No valid <test_suggestion> blocks found in the LLM response."
-        )
-        return []
-
-    ui.success(f"{len(suggestions)} new test suggestions found!\n")
+    ui.success(f"{len(context.test_suggestions)} new test suggestions found!\n")
 
     approved_suggestions_xml = []
-    for i, suggestion in enumerate(suggestions):
-        title = extract_xml_tag(suggestion, "title") or f"Suggestion #{i + 1}"
-        description = (
-            extract_xml_tag(suggestion, "description")
-            or "No description provided."
+    for i, suggestion in enumerate(context.test_suggestions):
+        ui.report_test_suggestion(
+            i + 1,
+            suggestion["requirement_id"],
+            suggestion["description"],
+            None,
         )
-        test_type = extract_xml_tag(suggestion, "test_type")
-
-        ui.report_test_suggestion(i + 1, title, description, test_type)
         if config.yes_tests or ui.confirm("Generate this test?"):
-            approved_suggestions_xml.append(suggestion)
+            approved_suggestions_xml.append(to_suggestion_xml(suggestion))
 
     if not approved_suggestions_xml:
         ui.warning("No tests selected. Exiting.")
