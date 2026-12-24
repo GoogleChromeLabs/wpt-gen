@@ -187,11 +187,13 @@ async def test_run_async_workflow_suggestions_only(
     mock_gen = mocker.patch(
         "wptgen.engine.run_test_generation", return_value=[]
     )
+    mock_directory = mocker.patch("wptgen.utils.determine_output_directory")
 
     await engine._run_async_workflow(feature_id="test-feat")
 
     mock_provide.assert_called_once()
     mock_gen.assert_not_called()
+    mock_directory.assert_not_called()
 
 
 @pytest.mark.asyncio

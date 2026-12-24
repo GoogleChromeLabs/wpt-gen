@@ -19,7 +19,7 @@ import os
 import pytest
 from pytest_mock import MockerFixture
 
-from wptgen.agents.provider import setup_adk_environment
+from wptgen.agents.provider import qualify_adk_model, setup_adk_environment
 from wptgen.config import Config
 
 
@@ -100,3 +100,18 @@ def test_none_model_falls_back_to_default() -> None:
     """Omitting the model keeps the config's flat default."""
     model = setup_adk_environment(_phase_config(), None)
     assert model == "default-model"
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expected"),
+    [
+        ("anthropic", "claude-opus", "anthropic/claude-opus"),
+        ("anthropic", "anthropic/claude-opus", "anthropic/claude-opus"),
+        ("openai", "gpt-5", "openai/gpt-5"),
+        ("openai", "openai/gpt-5", "openai/gpt-5"),
+        ("gemini", "gemini-3.7", "gemini-3.7"),
+    ],
+)
+def test_qualify_adk_model(provider: str, model: str, expected: str) -> None:
+    config = _create_config(provider, "test-key", model)
+    assert qualify_adk_model(config, model) == expected

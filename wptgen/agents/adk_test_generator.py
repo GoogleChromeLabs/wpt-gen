@@ -27,7 +27,11 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from jinja2 import Environment
 
-from wptgen.agents.provider import create_adk_model, setup_adk_environment
+from wptgen.agents.provider import (
+    create_adk_model,
+    qualify_adk_model,
+    setup_adk_environment,
+)
 from wptgen.agents.streaming import ADKStreamManager, StreamConfig
 from wptgen.agents.tools import _validate_safe_path, create_agent_tools
 from wptgen.config import SKILLS_DIR, Config
@@ -58,15 +62,7 @@ async def generate_test_with_adk(
     Returns:
         A list of tuples containing (file_path, file_content, suggestion_xml).
     """
-    model_string = setup_adk_environment(config)
-    if config.provider.lower() == "anthropic" and not model_string.startswith(
-        "anthropic/"
-    ):
-        model_string = f"anthropic/{model_string}"
-    elif config.provider.lower() == "openai" and not model_string.startswith(
-        "openai/"
-    ):
-        model_string = f"openai/{model_string}"
+    model_string = qualify_adk_model(config, setup_adk_environment(config))
     if not config.wpt_path:
         raise ValueError("WPT path is required to generate tests.")
     wpt_root = Path(config.wpt_path).resolve()

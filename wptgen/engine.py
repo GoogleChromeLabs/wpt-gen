@@ -350,7 +350,14 @@ class WPTGenEngine:
             self._save_wpt_checkout(context)
             self._save_web_features_ref()
 
-        if not self.config.output_dir and not disable_directory_inference:
+        # Runs that stop at the suggestions write no tests, so they need no
+        # directory.
+        if (
+            not self.config.output_dir
+            and not disable_directory_inference
+            and not self.config.suggestions_only
+            and not self.config.brief_suggestions
+        ):
             from wptgen.utils import determine_output_directory
 
             try:
