@@ -14,7 +14,6 @@
 
 """Phase 2: Requirements Extraction - Identifying normative requirements."""
 
-import asyncio
 import re
 from pathlib import Path
 
@@ -36,6 +35,7 @@ from wptgen.phases.utils import (
     load_cached_requirements,
 )
 from wptgen.ui import UIProvider
+from wptgen.utils import extract_xml_tag
 
 # Kept for backwards compatibility with any external callers; new code
 # should use `load_cached_requirements` from the shared module directly.
@@ -155,8 +155,9 @@ async def run_requirements_extraction_categorized(
 ) -> str | None:
     """Executes the Categorized Requirements Extraction phase.
 
-    Runs parallel LLM requests for each category (Existence, Errors, etc.) to
-    ensure better depth of coverage.
+    One request extracts the requirements in every category (Existence,
+    Errors, etc.), each under one category, so the spec is sent once and no
+    rule comes back twice.
 
     Args:
       context: The current workflow context.
@@ -183,155 +184,84 @@ async def run_requirements_extraction_categorized(
 
     if not requirements_xml:
         metadata = context.metadata
-        assert metadata is not None
-
-        prompts_to_confirm = []
-        category_prompts = []
-        category_system_prompts = []
-
-        for category_name, category_description in REQUIREMENT_CATEGORIES:
-            extraction_prompt = jinja_env.get_template(
-                "requirements_extraction_categorized.jinja"
-            ).render(
-                feature_name=metadata.name,
-                feature_description=metadata.description,
-                specs=context.spec_contents,
-                mdn_contents=context.mdn_contents,
-                explainer_contents=context.explainer_contents,
-            )
-            extraction_system_prompt = jinja_env.get_template(
-                "requirements_extraction_categorized_system.jinja"
-            ).render(
-                category_name=category_name,
-                category_description=category_description,
-                has_mdn=bool(context.mdn_contents),
-                has_explainer=bool(context.explainer_contents),
-            )
-            category_prompts.append(extraction_prompt)
-            category_system_prompts.append(extraction_system_prompt)
-            prompts_to_confirm.append(
-                (extraction_prompt, f"Requirements Extraction: {category_name}")
-            )
-
+        model = config.get_model_for_phase(
+            WorkflowPhase.REQUIREMENTS_EXTRACTION
+        )
+        extraction_prompt = jinja_env.get_template(
+            "requirements_extraction_categorized.jinja"
+        ).render(
+            feature_name=metadata.name,
+            feature_description=metadata.description,
+            specs=context.spec_contents,
+            mdn_contents=context.mdn_contents,
+            explainer_contents=context.explainer_contents,
+        )
+        extraction_system_prompt = jinja_env.get_template(
+            "requirements_extraction_categorized_system.jinja"
+        ).render(
+            categories=REQUIREMENT_CATEGORIES,
+            has_mdn=bool(context.mdn_contents),
+            has_explainer=bool(context.explainer_contents),
+        )
         await confirm_prompts(
-            prompts_to_confirm,
-            "Requirements Extraction (Categorized Parallel)",
+            [(extraction_prompt, "Requirements Extraction")],
+            "Requirements Extraction (Categorized)",
             llm,
             ui,
             config,
-            model=config.get_model_for_phase(
-                WorkflowPhase.REQUIREMENTS_EXTRACTION
-            ),
+            model=model,
+        )
+        response = await generate_safe(
+            extraction_prompt,
+            "Requirements Extraction",
+            llm,
+            ui,
+            config,
+            system_instruction=extraction_system_prompt,
+            model=model,
         )
 
-        async def extract_for_category(
-            category_name: str,
-            extraction_prompt: str,
-            extraction_system_prompt: str,
-        ) -> str | None:
-            return await generate_safe(
-                extraction_prompt,
-                f"Requirements Extraction: {category_name}",
-                llm,
-                ui,
-                config,
-                system_instruction=extraction_system_prompt,
-                model=config.get_model_for_phase(
-                    WorkflowPhase.REQUIREMENTS_EXTRACTION
-                ),
-            )
-
-        ui.info(f"Launching {len(REQUIREMENT_CATEGORIES)} parallel requests...")
-        total_tasks = len(REQUIREMENT_CATEGORIES)
-        completed_count = 0
-
-        failed: list[str] = []
-
-        async def wrap_with_progress(
-            name: str, extraction_prompt: str, extraction_system_prompt: str
-        ) -> str | None:
-            nonlocal completed_count
-            try:
-                res = await extract_for_category(
-                    name, extraction_prompt, extraction_system_prompt
-                )
-            except WorkflowError:
-                failed.append(name)
-                res = None
-            completed_count += 1
-            remaining = total_tasks - completed_count
-            progress.update(
-                description="Extracting requirements...",
-                outstanding=remaining if remaining > 0 else None,
-            )
-            progress.advance()
-            return res
-
-        with ui.progress_indicator(
-            f"Extracting requirements... ({total_tasks} outstanding)",
-            total=total_tasks,
-        ) as progress:
-            responses = await asyncio.gather(
-                *[
-                    wrap_with_progress(cat[0], prompt, sys_prompt)
-                    for cat, prompt, sys_prompt in zip(
-                        REQUIREMENT_CATEGORIES,
-                        category_prompts,
-                        category_system_prompts,
-                        strict=True,
-                    )
-                ]
-            )
-
-        if failed:
-            names = ", ".join(sorted(failed))
-            raise WorkflowError(
-                f"Requirements extraction failed for categories: {names}."
-            )
-
-        all_requirements: list[str] = []
-        requirement_counter = 1
-
-        for (name, _), response in zip(
-            REQUIREMENT_CATEGORIES, responses, strict=True
+        if (
+            "<requirements_list>" in response
+            and "</requirements_list>" not in response
         ):
-            if not response:
-                continue
-
-            # Extract individual <requirement> blocks.
-            new_reqs = re.findall(
-                r"(<requirement\b[^>]*>.*?</requirement>)", response, re.DOTALL
+            raise WorkflowError(
+                "Requirements extraction failed: the response was cut off. "
+                "--detailed-requirements extracts them over several requests."
             )
 
-            if not new_reqs:
-                # If no requirements, look for a rationale.
-                rationale_match = re.search(
-                    r"<rationale>(.*?)</rationale>", response, re.DOTALL
-                )
-                if rationale_match:
-                    ui.info(
-                        f"No requirements found for category [{name}] "
-                        f"{rationale_match.group(1).strip()}"
-                    )
-                continue
+        rationale = extract_xml_tag(response, "rationale")
+        if rationale:
+            ui.info(f"Categories without requirements: {rationale.strip()}")
 
-            for req in new_reqs:
-                # Re-index requirements as they come out
-                re_indexed = re.sub(
-                    r'(<requirement[^>]*?)id="[^"]+"',
-                    f'\\1id="R{requirement_counter}"',
-                    req,
-                )
-                all_requirements.append(re_indexed)
-                requirement_counter += 1
+        # In category order, so each category's requirements are numbered
+        # together.
+        names = [name for name, _ in REQUIREMENT_CATEGORIES]
 
-        if not all_requirements:
+        def category_index(requirement: str) -> int:
+            name = (extract_xml_tag(requirement, "category") or "").strip()
+            return names.index(name) if name in names else len(names)
+
+        requirements = sorted(
+            re.findall(
+                r"(<requirement\b[^>]*>.*?</requirement>)", response, re.DOTALL
+            ),
+            key=category_index,
+        )
+        if not requirements:
             ui.error("No requirements extracted.")
             return None
 
         requirements_xml = (
             "<requirements_list>\n  "
-            + "\n  ".join(all_requirements)
+            + "\n  ".join(
+                re.sub(
+                    r'(<requirement[^>]*?)id="[^"]+"',
+                    f'\\1id="R{number}"',
+                    requirement,
+                )
+                for number, requirement in enumerate(requirements, start=1)
+            )
             + "\n</requirements_list>"
         )
 
