@@ -212,6 +212,8 @@ class WorkflowContext:
     # The extracted requirements, with each one's audit `status` and cited
     # `tests` once the audit has run.
     requirements: list[dict[str, Any]] = field(default_factory=list)
+    # Claims in the feature description that the spec contradicts.
+    description_conflicts: list[dict[str, str]] = field(default_factory=list)
     audit_response: str | None = None
     suggestions: list[str] = field(default_factory=list)
     # One per uncovered requirement, built by wpt-gen after the audit.
@@ -239,6 +241,7 @@ class WorkflowContext:
             ),
             "requirements_xml": self.requirements_xml,
             "requirements": self.requirements,
+            "description_conflicts": self.description_conflicts,
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
             "test_suggestions": self.test_suggestions,
@@ -301,6 +304,7 @@ class WorkflowContext:
             wpt_context=wpt_context,
             requirements_xml=data.get("requirements_xml"),
             requirements=data.get("requirements") or [],
+            description_conflicts=data.get("description_conflicts") or [],
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),
             test_suggestions=data.get("test_suggestions") or [],

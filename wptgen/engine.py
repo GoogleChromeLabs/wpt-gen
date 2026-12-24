@@ -148,6 +148,9 @@ class WPTGenEngine:
                     req_data = json.load(f)
                 context.requirements_xml = req_data.get("requirements_xml")
                 context.requirements = req_data.get("requirements") or []
+                context.description_conflicts = (
+                    req_data.get("description_conflicts") or []
+                )
             except Exception:
                 pass
 
@@ -260,6 +263,7 @@ class WPTGenEngine:
                 {
                     "requirements_xml": context.requirements_xml,
                     "requirements": context.requirements,
+                    "description_conflicts": context.description_conflicts,
                 },
                 f,
                 indent=2,

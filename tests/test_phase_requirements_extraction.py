@@ -363,6 +363,7 @@ async def test_run_requirements_extraction_categorized(
         categories=REQUIREMENT_CATEGORIES,
         has_mdn=False,
         has_explainer=False,
+        check_description=True,
     )
 
 
@@ -384,6 +385,62 @@ def test_requirement_categories(
         metadata=FeatureMetadata("F", "D", [], compat_features=keys)
     )
     assert requirement_categories(context) == expected
+
+
+@pytest.mark.asyncio
+async def test_run_requirements_extraction_categorized_description_conflicts(
+    mock_config: Config,
+    mock_ui: MagicMock,
+    mock_llm: MagicMock,
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    """The request checks the description against the spec, and a conflict
+    is kept only if its whole quote is in the spec. A cached run reports it
+    too."""
+    context = WorkflowContext(
+        feature_id="feat",
+        metadata=FeatureMetadata("Feat", "Margins never collapse.", ["u"]),
+        spec_contents={
+            "u": "Sibling margins collapse. Sibling margins of flow-root "
+            "elements always collapse."
+        },
+    )
+    jinja_env = MagicMock()
+    jinja_env.get_template.return_value.render.return_value = "Mock Template"
+    mocker.patch(
+        "wptgen.phases.requirements_extraction.generate_safe",
+        return_value='<requirements_list><requirement id="R1">'
+        "<category>Existence</category><description>D1</description>"
+        "</requirement><description_conflict>"
+        "<claim>Margins never collapse.</claim>"
+        "<spec_quote>Sibling margins collapse.</spec_quote>"
+        "</description_conflict><description_conflict>"
+        "<claim>Never.</claim>"
+        "<spec_quote>Sibling margins of flow-root elements never collapse."
+        "</spec_quote>"
+        "</description_conflict></requirements_list>",
+    )
+
+    mock_config.yes_cache = True
+
+    for _ in ("extracted", "cached"):
+        context.description_conflicts = []
+        mock_ui.warning.reset_mock()
+        result = await run_requirements_extraction_categorized(
+            context, mock_config, mock_llm, mock_ui, jinja_env, tmp_path
+        )
+
+        assert result is not None
+        assert "description_conflict" not in result
+        assert context.description_conflicts == [
+            {
+                "claim": "Margins never collapse.",
+                "spec_quote": "Sibling margins collapse.",
+                "spec_url": "u",
+            }
+        ]
+        mock_ui.warning.assert_called_once()
 
 
 @pytest.mark.asyncio

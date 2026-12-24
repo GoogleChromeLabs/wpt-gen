@@ -14,13 +14,14 @@
 
 """Phase 2: Requirements Extraction - Identifying normative requirements."""
 
+import html
 import re
 from pathlib import Path
 
 from jinja2 import Environment
 
 from wptgen.config import Config
-from wptgen.context import slug_for_spec_url
+from wptgen.context import slug_for_spec_url, squash_spec_text
 from wptgen.llm import LLMClient
 from wptgen.models import (
     CSS_REQUIREMENT_CATEGORIES,
@@ -146,6 +147,37 @@ async def run_requirements_extraction(
     return requirements_xml
 
 
+_CONFLICT_RE = re.compile(
+    r"(?s)<description_conflict>(.*?)</description_conflict>"
+)
+
+
+def record_description_conflicts(
+    text: str, context: WorkflowContext, ui: UIProvider
+) -> None:
+    """Records and prints the feature description's claims that the model
+    found the spec contradicts, each only if its spec quote is in the spec."""
+    specs = {
+        url: squash_spec_text(markdown)
+        for url, markdown in (context.spec_contents or {}).items()
+    }
+    context.description_conflicts = []
+    for block in _CONFLICT_RE.findall(text):
+        claim = html.unescape(extract_xml_tag(block, "claim") or "")
+        quote = html.unescape(extract_xml_tag(block, "spec_quote") or "")
+        needle = squash_spec_text(quote)
+        spec_url = next((u for u, spec in specs.items() if needle in spec), "")
+        if not (claim and needle and spec_url):
+            continue
+        context.description_conflicts.append(
+            {"claim": claim, "spec_quote": quote, "spec_url": spec_url}
+        )
+        ui.warning(
+            "The feature description may contradict the spec: "
+            f'"{claim}". The spec says: "{quote}" ({spec_url})'
+        )
+
+
 def requirement_categories(context: WorkflowContext) -> list[tuple[str, str]]:
     """The categories to extract requirements in: CSS ones if all the
     feature's compat data keys are CSS properties, values or types."""
@@ -195,7 +227,10 @@ async def run_requirements_extraction_categorized(
         feature_id, cache_file, config, ui
     )
 
-    if not requirements_xml:
+    if requirements_xml:
+        record_description_conflicts(requirements_xml, context, ui)
+        requirements_xml = _CONFLICT_RE.sub("", requirements_xml).rstrip()
+    else:
         metadata = context.metadata
         model = config.get_model_for_phase(
             WorkflowPhase.REQUIREMENTS_EXTRACTION
@@ -215,6 +250,7 @@ async def run_requirements_extraction_categorized(
             categories=categories,
             has_mdn=bool(context.mdn_contents),
             has_explainer=bool(context.explainer_contents),
+            check_description=bool(metadata.description),
         )
         await confirm_prompts(
             [(extraction_prompt, "Requirements Extraction")],
@@ -242,6 +278,8 @@ async def run_requirements_extraction_categorized(
                 "Requirements extraction failed: the response was cut off. "
                 "--detailed-requirements extracts them over several requests."
             )
+
+        record_description_conflicts(response, context, ui)
 
         rationale = extract_xml_tag(response, "rationale")
         if rationale:
@@ -278,8 +316,11 @@ async def run_requirements_extraction_categorized(
             + "\n</requirements_list>"
         )
 
-        # Save to cache
-        cache_file.write_text(requirements_xml, encoding="utf-8")
+        # Save to cache, with the conflicts so a cached run reports them too
+        conflicts = [m.group(0) for m in _CONFLICT_RE.finditer(response)]
+        cache_file.write_text(
+            "\n".join([requirements_xml, *conflicts]), encoding="utf-8"
+        )
 
     count = len(re.findall(r"<requirement\b[^>]*>", requirements_xml))
     ui.success(f"Extracted {count} test requirements.")
