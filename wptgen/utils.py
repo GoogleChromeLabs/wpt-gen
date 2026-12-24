@@ -466,10 +466,13 @@ def determine_output_directory(
 
     wpt_path = Path(config.wpt_path).resolve()
 
-    # 1. Infer from existing tests
+    # 1. Infer from existing tests. A resumed run can also have related tests,
+    # which aren't mapped to the feature.
     if context.wpt_context and context.wpt_context.test_contents:
         dirs = [
-            Path(p).parent for p in context.wpt_context.test_contents.keys()
+            Path(p).parent
+            for p in context.wpt_context.test_contents
+            if p not in context.wpt_context.related_tests
         ]
         if dirs:
             most_common = Counter(dirs).most_common(1)[0][0]

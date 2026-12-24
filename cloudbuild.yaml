@@ -45,7 +45,8 @@
 #     --substitutions=_GAP_SELECT="--feature-set dev"
 # It runs after the evaluator, on its own checkout at the commit pinned in
 # benchmarks/gap/manifest.yaml. The build fails if either benchmark fails.
-#   _GAP_SELECT          feature set, such as `--feature-set dev`; blank = off
+#   _GAP_SELECT          feature set, such as `--feature-set dev`; blank = off.
+#                        Add `--find-related-tests` to audit unmapped tests too
 #   _GAP_REPEATS         repeats per feature
 #   _GAP_JOBS            concurrent audits
 #   _GAP_MIN_RECALL      gap-recall gate; blank = report only

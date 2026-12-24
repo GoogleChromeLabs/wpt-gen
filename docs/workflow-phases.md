@@ -30,6 +30,17 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
     *   The feature description only sets the scope: the prompts say to follow the spec where they disagree. In categorized extraction, the call also reports claims in the description that the spec contradicts, each with the spec text that contradicts it. A claim is kept only if that text is found in the spec; it's printed as a warning and saved as `description_conflicts` in `requirements.json`.
     *   In categorized extraction, normative text includes plain statements of behavior, values in tables, "equivalent to" definitions and algorithm steps with an observable result, as well as MUST and SHALL. Each rule is asked for once, but requirements that share a spec quote are all kept: one algorithm can define several behaviors that tests check separately.
 
+## Related Tests (`related_tests.py`, with `--find-related-tests`)
+
+*   **Responsibility:** Finds tests in WPT that test the feature's requirements but aren't mapped to it, such as tests mapped only to a broader feature, so the audit doesn't report their requirements as gaps. Runs between Phase 2 and Phase 3, only with `--find-related-tests`.
+*   **Steps:**
+    1. One model call (`related_tests_terms_system.jinja`, `related_tests_terms.jinja`) picks up to 12 distinctive search terms from the requirements: interface, method, attribute or CSS names.
+    2. `git grep` finds the tracked files that use the terms as whole words. Files in `resources/`, `support/` and similar directories, references, and tests already mapped to the feature are left out; WPT's `SourceFile` drops any other non-test files. Files with a `<link rel="help">` to one of the spec sections the run read, or an anchor in them, come first; then those that match the most distinct terms, then the most matches. The first 40 are kept.
+    3. A second model call (`related_tests_judge_system.jinja`, `related_tests_judge.jinja`) reads the requirements and the numbered lines around each file's matches, and names the files that assert a requirement, with the requirement ids and the subtest that tests them. Unknown files and ids are dropped.
+    4. Up to 20 confirmed tests, with their dependencies, join the tests the audit reads, in a `<related_test_batch>` of their own.
+*   **Outputs:** `related_tests.json` in the state directory: the terms, each candidate with its matches per term, and each related test with the requirements it covers, the reason and the features it's mapped to today, for reviewing those mappings. `--resume-from related_tests` searches again. An audit run without the option doesn't read the related tests of an earlier run.
+*   **LLM Integration:** Both calls use the `related_tests` phase's model.
+
 ## Phase 3: Coverage Audit (`coverage_audit.py`)
 
 *   **Responsibility:** Performs a delta analysis by comparing the synthesized requirements against the local test suite. This phase identifies gaps in coverage and produces high-level test suggestions.

@@ -207,6 +207,9 @@ async def run_coverage_audit(
     ).render(
         brief_suggestions=True,
         spec_urls=spec_urls,
+        related_tests=bool(
+            context.wpt_context and context.wpt_context.related_tests
+        ),
     )
 
     await confirm_prompts(

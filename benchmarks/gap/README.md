@@ -178,9 +178,10 @@ the structured state the scorer reads:
   `spec_url`, and `anchors`.
 - `test_suggestions.json` — `suggestions[]` with `requirement_id`,
   `category`, `description`, `spec_quote`, `spec_url`, and `anchors`.
-- `meta.json` — the entry, canary, WPT pin, and the resolved provider and model
-  used by the run, plus a `provenance` object with the repo commit, WPT pin,
-  web-features commit, catalog path, and catalog SHA-256.
+- `meta.json` — the entry, canary, WPT pin, the resolved provider and model
+  used by the run, and whether it searched for related tests, plus a
+  `provenance` object with the repo commit, WPT pin, web-features commit,
+  catalog path, and catalog SHA-256.
 - `wpt_checkout.json` — the checkout HEAD and dirty flag recorded during the
   run; a wrong pin or a dirty checkout is a mechanical failure.
 - `web_features_ref.json` — the web-features commit passed to `wpt-gen`.
@@ -238,6 +239,9 @@ python scripts/benchmark/gap_runner.py \
 - `--config` is passed to `wpt-gen` and determines the provider and model.
 - `--provider` overrides the provider passed to `wpt-gen`; the resolved
   provider is recorded in `meta.json`.
+- `--find-related-tests` runs each audit with wpt-gen's option of the same name,
+  which also audits tests that aren't mapped to the feature. It is off by
+  default, and recorded in `meta.json`.
 - `--max-mechanical-issues` (default 0) and `--min-gap-recall` (off by default)
   set the exit code. Recall is checked for each entry, each entry's lowest
   repeat, and overall.

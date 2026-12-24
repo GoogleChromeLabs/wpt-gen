@@ -35,6 +35,7 @@ class WorkflowPhase(StrEnum):
 
     CONTEXT_ASSEMBLY = "context_assembly"
     REQUIREMENTS_EXTRACTION = "requirements_extraction"
+    RELATED_TESTS = "related_tests"
     COVERAGE_AUDIT = "coverage_audit"
     GENERATION = "generation"
     EVALUATION = "evaluation"
@@ -176,6 +177,15 @@ class WPTContext:
     test_contents: dict[str, str] = field(default_factory=dict)
     dependency_contents: dict[str, str] = field(default_factory=dict)
     test_to_deps: dict[str, set[str]] = field(default_factory=dict)
+    # Tests in test_contents that aren't mapped to the feature, found by
+    # searching WPT for its names.
+    related_tests: list[str] = field(default_factory=list)
+
+    def drop_related_tests(self) -> None:
+        """Removes the related tests from the tests to audit."""
+        for path in self.related_tests:
+            self.test_contents.pop(path, None)
+        self.related_tests = []
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the context to a dictionary, serializing sets as lists."""
@@ -212,6 +222,9 @@ class WorkflowContext:
     # The extracted requirements, with each one's audit `status` and cited
     # `tests` once the audit has run.
     requirements: list[dict[str, Any]] = field(default_factory=list)
+    # The search for related tests: its terms, candidates and the tests
+    # judged to test a requirement. Empty if it didn't run.
+    related_test_search: dict[str, Any] = field(default_factory=dict)
     # Claims in the feature description that the spec contradicts.
     description_conflicts: list[dict[str, str]] = field(default_factory=list)
     audit_response: str | None = None
@@ -241,6 +254,7 @@ class WorkflowContext:
             ),
             "requirements_xml": self.requirements_xml,
             "requirements": self.requirements,
+            "related_test_search": self.related_test_search,
             "description_conflicts": self.description_conflicts,
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
@@ -304,6 +318,7 @@ class WorkflowContext:
             wpt_context=wpt_context,
             requirements_xml=data.get("requirements_xml"),
             requirements=data.get("requirements") or [],
+            related_test_search=data.get("related_test_search") or {},
             description_conflicts=data.get("description_conflicts") or [],
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),

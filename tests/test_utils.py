@@ -657,6 +657,11 @@ def test_determine_output_directory_inferred_from_tests(
         str(css_path / "test1.html"): "content",
         str(css_path / "test2.html"): "content",
     }
+    mock_context.wpt_context.related_tests = [
+        str(wpt_path / "other" / f"related{n}.html") for n in range(3)
+    ]
+    for path in mock_context.wpt_context.related_tests:
+        mock_context.wpt_context.test_contents[path] = "content"
 
     result = determine_output_directory(mock_context, mock_config, mock_ui)
     assert result == str(css_path)

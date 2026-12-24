@@ -163,6 +163,19 @@ def test_record_audit_verdicts(tmp_path: Path) -> None:
     assert context.requirements[0]["tests"] == ["api/idlharness.window.js"]
 
 
+def test_record_audit_verdicts_prefers_mapped_tests(tmp_path: Path) -> None:
+    """A cited name that a related test shares is the mapped test."""
+    context = _context(tmp_path)
+    assert context.wpt_context is not None
+    related = str(tmp_path / "other" / "idlharness.window.js")
+    context.wpt_context.test_contents[related] = ""
+    context.wpt_context.related_tests = [related]
+
+    record_audit_verdicts(context, tmp_path)
+
+    assert context.requirements[0]["tests"] == ["api/idlharness.window.js"]
+
+
 def test_build_test_suggestions(tmp_path: Path) -> None:
     """One suggestion per uncovered requirement, with its spec anchors."""
     context = _context(tmp_path)

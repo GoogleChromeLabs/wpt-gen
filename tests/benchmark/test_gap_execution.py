@@ -503,6 +503,7 @@ def test_gap_cli_args_pins_inputs_and_never_enables_generation() -> None:
         wpt_dir,
         config=config,
         provider="gemini",
+        find_related_tests=True,
     )
 
     assert command == [
@@ -525,6 +526,7 @@ def test_gap_cli_args_pins_inputs_and_never_enables_generation() -> None:
         str(config),
         "--provider",
         "gemini",
+        "--find-related-tests",
     ]
 
 
@@ -567,6 +569,7 @@ def test_run_gap_audit_records_black_box_metadata(
         "wpt_pin": PIN,
         "provider": "gemini",
         "model": "gemini-reasoning",
+        "find_related_tests": False,
         "provenance": {
             "repo_commit": TEST_REPO_COMMIT,
             "wpt_pin": PIN,
@@ -897,6 +900,7 @@ def test_main_runs_black_box_and_writes_reports(
             "1",
             "--config",
             str(config),
+            "--find-related-tests",
         )
     )
 
@@ -916,6 +920,7 @@ def test_main_runs_black_box_and_writes_reports(
         == WEB_FEATURES_PIN
     )
     assert commands[0][commands[0].index("--config") + 1] == str(config)
+    assert "--find-related-tests" in commands[0]
 
     score = _load_json(out / "score.json")
     assert score["mechanical_failures"] == 0
@@ -930,6 +935,7 @@ def test_main_runs_black_box_and_writes_reports(
         "wpt_pin": PIN,
         "provider": "gemini",
         "model": "gemini-reasoning",
+        "find_related_tests": True,
         "provenance": {
             "repo_commit": TEST_REPO_COMMIT,
             "wpt_pin": PIN,

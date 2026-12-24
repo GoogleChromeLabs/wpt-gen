@@ -165,6 +165,7 @@ def gap_cli_args(
     wpt_dir: Path,
     config: Path | None = None,
     provider: str | None = None,
+    find_related_tests: bool = False,
 ) -> list[str]:
     """Build the black-box coverage-audit command for one repeat.
 
@@ -191,6 +192,8 @@ def gap_cli_args(
         cmd.extend(["--config", str(config)])
     if provider:
         cmd.extend(["--provider", provider])
+    if find_related_tests:
+        cmd.append("--find-related-tests")
     return cmd
 
 
@@ -322,6 +325,7 @@ def run_gap_audit(
     web_features_commit: str,
     config: Path | None = None,
     provider: str | None = None,
+    find_related_tests: bool = False,
     catalog_path: str,
     catalog_sha256: str,
     repo_commit: str | None,
@@ -342,6 +346,7 @@ def run_gap_audit(
             wpt_dir,
             config=config,
             provider=provider,
+            find_related_tests=find_related_tests,
         )
         completed: subprocess.CompletedProcess[str] | None = None
         for attempt in range(MAX_RETRIES):
@@ -384,6 +389,7 @@ def run_gap_audit(
                     "wpt_pin": pin,
                     "provider": resolved_provider,
                     "model": model,
+                    "find_related_tests": find_related_tests,
                     "provenance": {
                         "repo_commit": repo_commit,
                         "wpt_pin": pin,
@@ -601,6 +607,11 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--find-related-tests",
+        action="store_true",
+        help="Run each audit with wpt-gen's --find-related-tests.",
+    )
+    parser.add_argument(
         "--min-gap-recall",
         type=float,
         default=None,
@@ -716,6 +727,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     web_features_commit=web_features_commit,
                     config=args.config,
                     provider=args.provider,
+                    find_related_tests=args.find_related_tests,
                     catalog_path=catalog_paths[entry.id],
                     catalog_sha256=catalog_hashes[entry.id] or "",
                     repo_commit=commit,

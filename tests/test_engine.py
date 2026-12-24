@@ -23,7 +23,13 @@ from pytest_mock import MockerFixture
 
 from wptgen.config import Config
 from wptgen.engine import WPTGenEngine
-from wptgen.models import WorkflowContext, WorkflowError, WorkflowPhase
+from wptgen.models import (
+    FeatureMetadata,
+    WorkflowContext,
+    WorkflowError,
+    WorkflowPhase,
+    WPTContext,
+)
 from wptgen.phases.mapping import MappingReport
 from wptgen.web_features_manifest import ResolvedManifest, WPTCheckout
 
@@ -454,7 +460,9 @@ async def test_engine_resume_from_generation(
     # create dummy WPTGenEngine and mock out hydrate context
     engine = WPTGenEngine(mock_config, ui_mock)
     mock_context = WorkflowContext(
-        feature_id="mock_feature", generated_tests=[]
+        feature_id="mock_feature",
+        metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
+        generated_tests=[],
     )
 
     mocker.patch.object(engine, "_hydrate_context", return_value=mock_context)
@@ -728,6 +736,132 @@ async def test_run_async_workflow_saves_built_suggestions(
     hydrated = engine._hydrate_context("feat-id")
     assert hydrated.requirements == context.requirements
     assert hydrated.test_suggestions == context.test_suggestions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_run_async_workflow_finds_related_tests_before_the_audit(
+    engine: WPTGenEngine,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    enabled: bool,
+) -> None:
+    """The search runs only when asked for, and its result is saved."""
+    engine.config.state_dir = str(tmp_path / "state")
+    engine.config.suggestions_only = True
+    engine.config.find_related_tests = enabled
+    search = {"terms": ["popover"], "candidates": [], "related": []}
+    calls: list[str] = []
+
+    async def find(*_args: object) -> dict[str, list[str]]:
+        calls.append("search")
+        return search
+
+    async def audit(*_args: object) -> str:
+        calls.append("audit")
+        return "<audit_worksheet>\nR1: D1 -> [UNCOVERED]\n</audit_worksheet>"
+
+    mocker.patch(
+        "wptgen.engine.run_context_assembly",
+        return_value=WorkflowContext(feature_id="feat-id"),
+    )
+    mocker.patch(
+        "wptgen.engine.run_requirements_extraction_categorized",
+        return_value=(
+            '<requirement id="R1"><category>C</category>'
+            "<description>D1</description></requirement>"
+        ),
+    )
+    mocker.patch("wptgen.engine.run_related_test_discovery", side_effect=find)
+    mocker.patch("wptgen.engine.run_coverage_audit", side_effect=audit)
+    mocker.patch("wptgen.engine.provide_coverage_report", return_value=None)
+
+    await engine._run_async_workflow("feat-id")
+
+    assert calls == (["search", "audit"] if enabled else ["audit"])
+    saved = tmp_path / "state" / "related_tests.json"
+    assert saved.exists() is enabled
+    if enabled:
+        assert json.loads(saved.read_text()) == search
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["related_tests", "coverage_audit"])
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_resume_gathers_missing_context(
+    engine: WPTGenEngine, mocker: MockerFixture, enabled: bool, phase: str
+) -> None:
+    """Resuming from a finished run's state, which has no Phase 1 output,
+    gathers the context again, keeps the requirements, and searches for the
+    related tests again if asked to."""
+    engine.config.resume_from = WorkflowPhase(phase)
+    engine.config.suggestions_only = True
+    engine.config.find_related_tests = enabled
+    requirements = [{"id": "R1", "category": "C", "description": "D"}]
+    mocker.patch.object(
+        engine,
+        "_hydrate_context",
+        return_value=WorkflowContext(
+            feature_id="feat-id", requirements=requirements
+        ),
+    )
+    mocker.patch(
+        "wptgen.engine.run_context_assembly",
+        return_value=WorkflowContext(
+            feature_id="feat-id",
+            metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
+            wpt_context=WPTContext(),
+        ),
+    )
+    search = mocker.patch(
+        "wptgen.engine.run_related_test_discovery", return_value={"terms": []}
+    )
+    audit = mocker.patch(
+        "wptgen.engine.run_coverage_audit",
+        return_value="<audit_worksheet>\nR1: D -> [COVERED by a.html]\n"
+        "</audit_worksheet>",
+    )
+    mocker.patch("wptgen.engine.provide_coverage_report", return_value=None)
+
+    await engine._run_async_workflow("feat-id")
+
+    assert search.call_count == enabled
+    context = audit.call_args.args[0]
+    assert context.wpt_context is not None
+    assert context.requirements == requirements
+
+
+@pytest.mark.asyncio
+async def test_audit_without_the_option_drops_related_tests(
+    engine: WPTGenEngine, mocker: MockerFixture
+) -> None:
+    """An earlier run's related tests aren't audited without the option."""
+    engine.config.resume_from = WorkflowPhase.COVERAGE_AUDIT
+    engine.config.suggestions_only = True
+    mocker.patch.object(
+        engine,
+        "_hydrate_context",
+        return_value=WorkflowContext(
+            feature_id="feat-id",
+            metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
+            wpt_context=WPTContext(
+                test_contents={"a.html": "", "b.html": ""},
+                related_tests=["b.html"],
+            ),
+            related_test_search={"terms": ["popover"]},
+        ),
+    )
+    audit = mocker.patch(
+        "wptgen.engine.run_coverage_audit",
+        return_value="<audit_worksheet></audit_worksheet>",
+    )
+    mocker.patch("wptgen.engine.provide_coverage_report", return_value=None)
+
+    await engine._run_async_workflow("feat-id")
+
+    context = audit.call_args.args[0]
+    assert context.wpt_context.test_contents == {"a.html": ""}
+    assert context.related_test_search == {}
 
 
 @pytest.mark.asyncio

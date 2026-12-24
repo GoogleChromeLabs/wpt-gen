@@ -26,12 +26,13 @@ import bisect
 import html
 import itertools
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
 from wptgen.context import squash_spec_text
-from wptgen.models import WorkflowContext
+from wptgen.models import WorkflowContext, WPTContext
 from wptgen.phases.report_render import RequirementAudit, parse_audit_worksheet
 from wptgen.utils import extract_xml_tag
 
@@ -108,14 +109,10 @@ def structured_requirements(context: WorkflowContext) -> list[dict[str, Any]]:
     return requirements
 
 
-def _audited_tests(
-    context: WorkflowContext, wpt_root: Path | None
-) -> list[str]:
-    """The audited tests, as paths from the WPT root."""
+def _repository_paths(paths: Iterable[str], wpt_root: Path | None) -> list[str]:
+    """The tests, as paths from the WPT root."""
     tests = []
-    for path in (
-        context.wpt_context.test_contents if context.wpt_context else []
-    ):
+    for path in paths:
         if wpt_root is not None and Path(path).is_relative_to(wpt_root):
             tests.append(Path(path).relative_to(wpt_root).as_posix())
         else:
@@ -128,7 +125,9 @@ def record_audit_verdicts(
 ) -> None:
     """Sets each requirement's ``status`` and cited ``tests`` from the audit
     worksheet, the only place wpt-gen reads it."""
-    audited = _audited_tests(context, wpt_root)
+    wpt_context = context.wpt_context or WPTContext()
+    audited = _repository_paths(wpt_context.test_contents, wpt_root)
+    related = _repository_paths(wpt_context.related_tests, wpt_root)
 
     def resolve(cited: str) -> str:
         cited = cited.strip().strip("`").lstrip("/")
@@ -138,6 +137,9 @@ def record_audit_verdicts(
             for test in audited
             if test.endswith(f"/{cited}") or cited.endswith(f"/{test}")
         ]
+        if len(matches) > 1:
+            # A related test can share a mapped test's file name.
+            matches = [test for test in matches if test not in related]
         if cited in audited or len(matches) != 1:
             return cited
         return matches[0]

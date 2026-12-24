@@ -340,6 +340,16 @@ def generate(
             ),
         ),
     ] = True,
+    find_related_tests: Annotated[
+        bool,
+        typer.Option(
+            "--find-related-tests",
+            help=(
+                "Before the audit, search WPT for tests of the feature that "
+                "aren't mapped to it, and audit those too."
+            ),
+        ),
+    ] = False,
     config_path: Annotated[
         str,
         typer.Option(
@@ -692,6 +702,7 @@ def generate(
             run_on_channel_override=run_on_channel,
         )
         config.map_web_features = wf_yml_update
+        config.find_related_tests = find_related_tests
 
         _execute_workflow(
             ui=ui,
@@ -1672,6 +1683,16 @@ def audit(
             dir_okay=True,
         ),
     ] = None,
+    find_related_tests: Annotated[
+        bool,
+        typer.Option(
+            "--find-related-tests",
+            help=(
+                "Before the audit, search WPT for tests of the feature that "
+                "aren't mapped to it, and audit those too."
+            ),
+        ),
+    ] = False,
     config_path: Annotated[
         str,
         typer.Option(
@@ -1984,6 +2005,7 @@ def audit(
             run_on_browser_override=run_on_browser,
             run_on_channel_override=run_on_channel,
         )
+        config.find_related_tests = find_related_tests
 
         _execute_workflow(
             ui=ui,

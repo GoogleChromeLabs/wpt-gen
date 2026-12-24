@@ -312,6 +312,23 @@ def test_generate_wf_yml_update_flag(
     assert mock_config.map_web_features is expected
 
 
+@pytest.mark.parametrize("command", ["generate", "audit"])
+@pytest.mark.parametrize(
+    ("args", "expected"), [([], False), (["--find-related-tests"], True)]
+)
+def test_find_related_tests_flag(
+    command: str,
+    args: list[str],
+    expected: bool,
+    mock_config: Config,
+    mock_load_config: Any,
+    mock_engine_instance: Any,
+) -> None:
+    result = runner.invoke(app, [command, "my-feature", *args])
+    assert result.exit_code == 0, result.stdout
+    assert mock_config.find_related_tests is expected
+
+
 def test_generate_flags_mapping_problems_at_the_end(
     mock_config: Config, mock_load_config: Any, mock_engine_instance: Any
 ) -> None:
