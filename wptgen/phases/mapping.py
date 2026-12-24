@@ -124,14 +124,16 @@ def _plan(
 
 
 def _unknown_features(
-    planned: list[PlannedMapping], known: set[str]
+    planned: list[PlannedMapping], known: set[str], ref: str
 ) -> list[str]:
+    """The planned feature IDs that web-features doesn't have at `ref`."""
     ids = {f for p in planned for f in p.feature_ids} - known
     try:
         return sorted(
             f
             for f in ids
-            if not _FEATURE_ID.fullmatch(f) or fetch_feature_yaml(f) is None
+            if not _FEATURE_ID.fullmatch(f)
+            or fetch_feature_yaml(f, ref=ref) is None
         )
     except (urllib.error.URLError, OSError) as e:
         raise WorkflowError(f"Could not check web feature IDs: {e}") from e
@@ -313,7 +315,7 @@ def _map_and_check(
     known = {feature_id} | (
         set(load_manifest_data(before)) if before else set()
     )
-    unknown = _unknown_features(report.planned, known)
+    unknown = _unknown_features(report.planned, known, config.web_features_ref)
     if unknown:
         report.problems.append(f"Unknown web feature IDs: {_ids(unknown)}")
         return

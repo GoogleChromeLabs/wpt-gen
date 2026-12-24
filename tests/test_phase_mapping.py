@@ -65,7 +65,9 @@ def wpt_root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def config(wpt_root: Path) -> MagicMock:
-    return MagicMock(wpt_path=str(wpt_root), yes_tests=False)
+    return MagicMock(
+        wpt_path=str(wpt_root), yes_tests=False, web_features_ref="abc123"
+    )
 
 
 @pytest.fixture
@@ -202,6 +204,7 @@ def test_unknown_feature_ids_stop_before_writing(
         declared={"css/grid/new.html": ["grid", "made-up"]},
     )
     assert report.problems == ["Unknown web feature IDs: made-up"]
+    wpt_tools["fetch"].assert_called_once_with("made-up", ref="abc123")
     assert not (wpt_root / "css/grid/WEB_FEATURES.yml").exists()
 
 
