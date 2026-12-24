@@ -23,6 +23,7 @@ from wptgen.config import Config
 from wptgen.context import slug_for_spec_url
 from wptgen.llm import LLMClient
 from wptgen.models import (
+    CSS_REQUIREMENT_CATEGORIES,
     REQUIREMENT_CATEGORIES,
     WorkflowContext,
     WorkflowError,
@@ -145,6 +146,17 @@ async def run_requirements_extraction(
     return requirements_xml
 
 
+def requirement_categories(context: WorkflowContext) -> list[tuple[str, str]]:
+    """The categories to extract requirements in: CSS ones if all the
+    feature's compat data keys are CSS properties, values or types."""
+    keys = context.metadata.compat_features if context.metadata else []
+    if keys and all(
+        key.startswith(("css.properties.", "css.types.")) for key in keys
+    ):
+        return CSS_REQUIREMENT_CATEGORIES
+    return REQUIREMENT_CATEGORIES
+
+
 async def run_requirements_extraction_categorized(
     context: WorkflowContext,
     config: Config,
@@ -156,8 +168,8 @@ async def run_requirements_extraction_categorized(
     """Executes the Categorized Requirements Extraction phase.
 
     One request extracts the requirements in every category (Existence,
-    Errors, etc.), each under one category, so the spec is sent once and no
-    rule comes back twice.
+    Errors, etc., or the CSS ones for a CSS feature), each under one
+    category, so the spec is sent once and no rule comes back twice.
 
     Args:
       context: The current workflow context.
@@ -176,6 +188,7 @@ async def run_requirements_extraction_categorized(
     assert context.feature_id is not None
 
     feature_id = context.feature_id
+    categories = requirement_categories(context)
     cache_file = cache_dir / f"{feature_id}__requirements.xml"
 
     requirements_xml = _load_cached_requirements(
@@ -199,7 +212,7 @@ async def run_requirements_extraction_categorized(
         extraction_system_prompt = jinja_env.get_template(
             "requirements_extraction_categorized_system.jinja"
         ).render(
-            categories=REQUIREMENT_CATEGORIES,
+            categories=categories,
             has_mdn=bool(context.mdn_contents),
             has_explainer=bool(context.explainer_contents),
         )
@@ -236,7 +249,7 @@ async def run_requirements_extraction_categorized(
 
         # In category order, so each category's requirements are numbered
         # together.
-        names = [name for name, _ in REQUIREMENT_CATEGORIES]
+        names = [name for name, _ in categories]
 
         def category_index(requirement: str) -> int:
             name = (extract_xml_tag(requirement, "category") or "").strip()

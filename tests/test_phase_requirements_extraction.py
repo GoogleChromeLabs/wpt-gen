@@ -23,12 +23,14 @@ from pytest_mock import MockerFixture
 
 from wptgen.config import Config
 from wptgen.models import (
+    CSS_REQUIREMENT_CATEGORIES,
     REQUIREMENT_CATEGORIES,
     FeatureMetadata,
     WorkflowContext,
     WorkflowError,
 )
 from wptgen.phases.requirements_extraction import (
+    requirement_categories,
     run_requirements_extraction,
     run_requirements_extraction_categorized,
 )
@@ -362,6 +364,26 @@ async def test_run_requirements_extraction_categorized(
         has_mdn=False,
         has_explainer=False,
     )
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        (["css.properties.display.flow-root"], CSS_REQUIREMENT_CATEGORIES),
+        (["api.AudioListener"], REQUIREMENT_CATEGORIES),
+        (["css.properties.top", "api.CSSRule"], REQUIREMENT_CATEGORIES),
+        (["css.selectors.has"], REQUIREMENT_CATEGORIES),
+        ([], REQUIREMENT_CATEGORIES),
+    ],
+)
+def test_requirement_categories(
+    keys: list[str], expected: list[tuple[str, str]]
+) -> None:
+    """CSS categories only when every compat key is a CSS property or type."""
+    context = WorkflowContext(
+        metadata=FeatureMetadata("F", "D", [], compat_features=keys)
+    )
+    assert requirement_categories(context) == expected
 
 
 @pytest.mark.asyncio
