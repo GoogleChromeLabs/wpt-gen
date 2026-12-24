@@ -22,7 +22,9 @@ import pytest
 from pytest_mock import MockerFixture
 
 from wptgen.config import Config
+from wptgen.context import SpecSection
 from wptgen.models import FeatureMetadata, WorkflowError, WPTContext
+from wptgen.phases import context_assembly
 from wptgen.phases.context_assembly import (
     LARGE_FEATURE_TEST_COUNT,
     run_context_assembly,
@@ -49,9 +51,25 @@ def mock_resolve_manifest(mocker: MockerFixture) -> MagicMock:
     )
 
 
+@pytest.fixture(autouse=True)
+def mock_slice_spec(mocker: MockerFixture) -> MagicMock:
+    """Route spec fetches through fetch_and_extract_text, which tests patch."""
+
+    def fetch(url: str, warn: object = None) -> SpecSection | None:
+        text = vars(context_assembly)["fetch_and_extract_text"](url)
+        return SpecSection(text) if isinstance(text, str) else text
+
+    return mocker.patch(
+        "wptgen.phases.context_assembly.fetch_spec_section", side_effect=fetch
+    )
+
+
 @pytest.mark.asyncio
 async def test_run_context_assembly_success(
-    mock_config: Config, mock_ui: MagicMock, mocker: MockerFixture
+    mock_config: Config,
+    mock_ui: MagicMock,
+    mocker: MockerFixture,
+    mock_slice_spec: MagicMock,
 ) -> None:
     """Test successful context assembly for a registered feature."""
     mocker.patch(
@@ -83,6 +101,7 @@ async def test_run_context_assembly_success(
     assert context.metadata is not None
     assert context.metadata.name == "Feat"
     assert context.spec_contents == {"http://spec": "Spec Content"}
+    mock_slice_spec.assert_called_once_with("http://spec", mock_ui.warning)
     assert context.explainer_contents == {
         "http://explainer": "Explainer Content"
     }

@@ -25,13 +25,16 @@ from pytest_mock import MockerFixture
 
 from wptgen.context import (
     FeatureMetadata,
+    _section_to_markdown,
     _slice_html_by_anchor,
     extract_dependencies,
     extract_feature_metadata,
     extract_wpt_paths,
     fetch_and_extract_text,
+    SpecSection,
     fetch_and_slice_spec,
     fetch_feature_yaml,
+    fetch_spec_section,
     fetch_mdn_urls,
     fetch_remote_wpt_context,
     find_feature_tests,
@@ -40,6 +43,7 @@ from wptgen.context import (
     normalize_wpt_path,
     resolve_dependency_path,
     slug_for_spec_url,
+    squash_spec_text,
     validate_ip_against_ssrf,
     validate_wpt_paths,
 )
@@ -898,6 +902,86 @@ def test_slice_html_by_inline_anchor_walks_to_enclosing_section() -> None:
     assert "other content" not in sliced
 
 
+def test_slice_html_by_inline_anchor_without_sections_uses_previous_heading() -> (
+    None
+):
+    """In a spec without <section> wrappers, a <dfn> anchor slices from the
+    nearest heading before it, not the whole document or the <dfn> alone."""
+    html = """
+    <html><body><main>
+    <h2 id="intro">Intro</h2>
+    <p>intro content</p>
+    <h3 id="dialog">The dialog element</h3>
+    <p>The <dfn id="attr-dialog-closedby">closedby</dfn> attribute...</p>
+    <h4>Sub</h4>
+    <p>sub content</p>
+    <h3 id="next">Next element</h3>
+    <p>should be excluded</p>
+    </main></body></html>
+    """
+    sliced = _slice_html_by_anchor(html, "attr-dialog-closedby")
+    assert sliced is not None
+    assert "The dialog element" in sliced
+    assert "sub content" in sliced
+    assert "intro content" not in sliced
+    assert "should be excluded" not in sliced
+
+
+def test_slice_html_by_clause_anchor_returns_clause() -> None:
+    """An anchor on an element whose first child is a heading returns that
+    element, not its parent (as in ECMAScript's <emu-clause>)."""
+    html = """
+    <html><body>
+    <emu-clause id="sec-array-prototype">
+      <h1>Properties of the Array Prototype Object</h1>
+      <emu-clause id="sec-array.prototype.at">
+        <h1>Array.prototype.at ( index )</h1>
+        <p>at steps</p>
+      </emu-clause>
+      <emu-clause id="sec-array.prototype.concat">
+        <h1>Array.prototype.concat ( ...items )</h1>
+      </emu-clause>
+    </emu-clause>
+    </body></html>
+    """
+    sliced = _slice_html_by_anchor(html, "sec-array.prototype.at")
+    assert sliced is not None
+    assert "at steps" in sliced
+    assert "concat" not in sliced
+
+
+@pytest.mark.parametrize("sections", [True, False])
+@pytest.mark.parametrize("fragment", ["x-gamepad", "dom-gamepad"])
+def test_slice_html_by_anchor_in_respec_heading_wrapper(
+    fragment: str, sections: bool
+) -> None:
+    """ReSpec wraps each heading in a <div>; the slice is the whole section,
+    not only the heading."""
+    open_tag, close_tag = ("<section>", "</section>") if sections else ("", "")
+    html = f"""
+    <html><body>
+    {open_tag}<div class="header-wrapper"><h2 id="x-gamepad"><bdi>4. </bdi>
+    <dfn id="dom-gamepad">Gamepad</dfn></h2>
+    <a class="self-link" href="#gamepad"></a></div>
+    <p>section content</p>{close_tag}
+    {open_tag}<div class="header-wrapper"><h2 id="next">Next</h2>
+    <a class="self-link" href="#next"></a></div>
+    <p>excluded</p>{close_tag}
+    </body></html>
+    """
+    sliced = _slice_html_by_anchor(html, fragment)
+    assert sliced is not None
+    assert "section content" in sliced
+    assert "excluded" not in sliced
+
+
+def test_slice_html_by_percent_encoded_anchor() -> None:
+    html = "<html><body><h2 id='sec-%typedarray%.of'>Of</h2></body></html>"
+    sliced = _slice_html_by_anchor(html, "sec-%25typedarray%25.of")
+    assert sliced is not None
+    assert "Of" in sliced
+
+
 def test_slice_html_by_anchor_missing_returns_none() -> None:
     """A missing anchor returns None so callers can fall back."""
     html = "<html><body><h2 id='real'>Real</h2></body></html>"
@@ -927,6 +1011,27 @@ def test_slice_html_by_heading_anchor_higher_level_boundary() -> None:
     assert "Higher" not in sliced
 
 
+def test_slice_html_by_named_anchor_in_heading() -> None:
+    """A section marked by <a name> in its heading, as in CSS 2, is sliced
+    like one with an id, and its name is recorded as an anchor."""
+    html = """
+    <html><body>
+    <h3>10.6.6 <a name="block-root-margin">Other</a></h3>
+    <p>excluded</p>
+    <h3>10.6.7 <a name="root-height">'Auto' heights</a></h3>
+    <p>Absolutely positioned children are ignored.
+    <h2>10.7 <a name="min-max-heights">Minimum heights</a></h2>
+    <p>also excluded</p>
+    </body></html>
+    """
+    sliced = _slice_html_by_anchor(html, "root-height")
+    assert sliced is not None
+    section = _section_to_markdown(sliced)
+    assert "Absolutely positioned children are ignored." in section.markdown
+    assert "excluded" not in section.markdown
+    assert section.anchors == [(0, "root-height")]
+
+
 # ---------------------------------------------------------------------------
 # fetch_and_slice_spec (slicer + fetch integration)
 # ---------------------------------------------------------------------------
@@ -935,10 +1040,10 @@ def test_slice_html_by_heading_anchor_higher_level_boundary() -> None:
 def test_fetch_and_slice_spec_without_fragment_uses_full_extract(
     mocker: MockerFixture,
 ) -> None:
-    """A URL with no fragment delegates to fetch_and_extract_text."""
+    """A URL with no fragment delegates to fetch_page_section."""
     mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     raw_html_mock = mocker.patch("wptgen.context.fetch_raw_html")
 
@@ -960,7 +1065,7 @@ def test_fetch_and_slice_spec_with_fragment_slices(
     </body></html>
     """
     mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
-    fallback_mock = mocker.patch("wptgen.context.fetch_and_extract_text")
+    fallback_mock = mocker.patch("wptgen.context.fetch_page_section")
 
     result = fetch_and_slice_spec("https://example.com/spec/#video")
     assert result is not None
@@ -968,6 +1073,55 @@ def test_fetch_and_slice_spec_with_fragment_slices(
     assert "represents a video" in result
     assert "excluded" not in result
     fallback_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("fragment", ["", "#algorithm"])
+def test_fetch_and_slice_spec_keeps_line_numbered_code_lines(
+    mocker: MockerFixture, fragment: str
+) -> None:
+    """Line-numbered code blocks keep one line of code per line."""
+    raw_html = (
+        '<html><body><h2 id="algorithm">Algorithm</h2>'
+        '<pre class="line-numbered">'
+        '<span class="line-no" data-line="1"></span>'
+        '<span class="line">// Comment.</span>'
+        '<span class="line-no" data-line="2"></span><span class="line"></span>'
+        '<span class="line-no" data-line="3"></span>'
+        '<span class="line">const a = 1;</span>'
+        "</pre></body></html>"
+    )
+    mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
+
+    result = fetch_and_slice_spec(f"https://example.com/spec/{fragment}")
+    assert result is not None
+    assert "// Comment.\n\nconst a = 1;" in result
+
+
+def test_fetch_spec_section_records_anchor_positions(
+    mocker: MockerFixture,
+) -> None:
+    """Anchors are recorded where their text falls in the Markdown."""
+    raw_html = (
+        '<html><body><h2 id="api">The API</h2>'
+        '<p>The <dfn id="dom-x-go">go()</dfn> method starts.</p>'
+        "<ol><li><p>Throw a <a href='#e'>TypeError</a>.</p></li></ol>"
+        '<p>The <dfn id="dom-x-stop">stop()</dfn> method ends.</p>'
+        "</body></html>"
+    )
+    mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
+
+    section = fetch_spec_section("https://example.com/spec/#api")
+    assert section is not None
+    text = squash_spec_text(section.markdown)
+    assert [anchor for _, anchor in section.anchors] == [
+        "api",
+        "dom-x-go",
+        "dom-x-stop",
+    ]
+    positions = {anchor: pos for pos, anchor in section.anchors}
+    assert text.index("gomethodstarts") == positions["dom-x-go"]
+    assert text.index("throwatypeerror") > positions["dom-x-go"]
+    assert text.index("stopmethodends") == positions["dom-x-stop"]
 
 
 def test_fetch_and_slice_spec_missing_anchor_falls_back_to_full(
@@ -979,8 +1133,8 @@ def test_fetch_and_slice_spec_missing_anchor_falls_back_to_full(
         return_value="<html><body><p>no anchors</p></body></html>",
     )
     fallback_mock = mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     warn = mocker.MagicMock()
 
@@ -1001,8 +1155,8 @@ def test_fetch_and_slice_spec_missing_anchor_without_warn_callback(
         return_value="<html><body><p>no anchors</p></body></html>",
     )
     mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     # No `warn` kwarg passed; should still succeed.
     assert (
@@ -1015,7 +1169,7 @@ def test_fetch_and_slice_spec_raw_fetch_failure_returns_none(
     mocker: MockerFixture,
 ) -> None:
     mocker.patch("wptgen.context.fetch_raw_html", return_value=None)
-    mocker.patch("wptgen.context.fetch_and_extract_text")
+    mocker.patch("wptgen.context.fetch_page_section")
     assert fetch_and_slice_spec("https://example.com/spec/#anything") is None
 
 

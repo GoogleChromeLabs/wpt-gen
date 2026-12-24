@@ -14,6 +14,7 @@
 
 """Tests for models.py."""
 
+import json
 from typing import Any
 
 from wptgen.models import WorkflowContext
@@ -57,3 +58,14 @@ def test_workflow_context_from_dict_legacy_spec_contents_no_metadata() -> None:
     }
     context = WorkflowContext.from_dict(data)
     assert context.spec_contents == {"unknown": "Legacy spec content string"}
+
+
+def test_workflow_context_round_trips_spec_anchors() -> None:
+    context = WorkflowContext(
+        feature_id="feat",
+        spec_anchors={"https://spec/": [(0, "intro"), (42, "dom-x-go")]},
+    )
+
+    data = json.loads(json.dumps(context.to_dict()))
+
+    assert WorkflowContext.from_dict(data).spec_anchors == context.spec_anchors

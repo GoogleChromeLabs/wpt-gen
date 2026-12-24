@@ -184,6 +184,8 @@ class WorkflowContext:
     feature_id: str | None = None
     metadata: FeatureMetadata | None = None
     spec_contents: dict[str, str] | None = None
+    # (position, id) of each spec anchor per spec URL; see SpecSection.
+    spec_anchors: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
     explainer_contents: dict[str, str] | None = None
     wpt_context: WPTContext | None = None
     requirements_xml: str | None = None
@@ -205,6 +207,7 @@ class WorkflowContext:
             "feature_id": self.feature_id,
             "metadata": self.metadata.to_dict() if self.metadata else None,
             "spec_contents": self.spec_contents,
+            "spec_anchors": self.spec_anchors,
             "explainer_contents": self.explainer_contents,
             "wpt_context": (
                 self.wpt_context.to_dict() if self.wpt_context else None
@@ -261,6 +264,12 @@ class WorkflowContext:
             feature_id=data["feature_id"],
             metadata=metadata,
             spec_contents=spec_contents,
+            spec_anchors={
+                url: [
+                    (int(position), str(anchor)) for position, anchor in anchors
+                ]
+                for url, anchors in (data.get("spec_anchors") or {}).items()
+            },
             explainer_contents=data.get("explainer_contents"),
             wpt_context=wpt_context,
             requirements_xml=data.get("requirements_xml"),

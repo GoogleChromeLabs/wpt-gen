@@ -23,13 +23,15 @@ import socket
 import urllib.error
 import urllib.request
 import asyncio
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import markdownify
 import yaml
 from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString, PreformattedString
 
 from wptgen.models import DataSource, FeatureMetadata, WPTContext
 from wptgen.utils import MAX_RETRIES, retry
@@ -435,23 +437,106 @@ def fetch_raw_html(url: str) -> str | None:
         return None
 
 
+def _separate_code_lines(soup: BeautifulSoup) -> None:
+    """Ends each line of a line-numbered code block with a newline.
+
+    Bikeshed wraps each line in a <span> and leaves the line breaks to CSS.
+    """
+    for line in soup.select("pre span.line-no + span.line"):
+        line.append("\n")
+
+
+@dataclass
+class SpecSection:
+    """Spec text as Markdown, with the positions of the spec's anchors."""
+
+    markdown: str
+    # (position, id) for each definition, heading and section id, in document
+    # order. A position counts characters of squash_spec_text(markdown).
+    anchors: list[tuple[int, str]] = field(default_factory=list)
+
+
+_MARKDOWN_LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")
+_MARKDOWN_LIST_NUMBER_RE = re.compile(r"^\s*\d+\.\s", re.MULTILINE)
+_NOT_ALPHANUMERIC_RE = re.compile(r"[^a-z0-9]+")
+
+# Characters of spec text after an anchor that locate it in the Markdown.
+_ANCHOR_KEY_LENGTH = 32
+
+
+def squash_spec_text(text: str) -> str:
+    """Lowercase letters and digits of spec Markdown, without link targets or
+    list numbers, so text copied from it can be found again."""
+    text = _MARKDOWN_LINK_TARGET_RE.sub("]", text)
+    text = _MARKDOWN_LIST_NUMBER_RE.sub("", text)
+    return _NOT_ALPHANUMERIC_RE.sub("", text.lower())
+
+
+def _anchor_positions(element: Tag, markdown: str) -> list[tuple[int, str]]:
+    """Finds where each anchor in `element` falls in its Markdown."""
+    parts: list[str] = []
+    marks: list[tuple[int, str]] = []
+    length = 0
+    anchor_tags = ("dfn", *_HEADING_TAGS, *_SECTIONING_TAGS)
+    for node in [element, *element.descendants]:
+        if isinstance(node, NavigableString) and not isinstance(
+            node, PreformattedString
+        ):
+            part = _NOT_ALPHANUMERIC_RE.sub("", node.lower())
+            parts.append(part)
+            length += len(part)
+        elif isinstance(node, Tag) and node.name in anchor_tags:
+            anchor = node.get("id")
+            if isinstance(anchor, str) and anchor:
+                marks.append((length, anchor))
+    html_text = "".join(parts)
+    markdown_text = squash_spec_text(markdown)
+    anchors: list[tuple[int, str]] = []
+    position = 0
+    for offset, anchor in marks:
+        key = html_text[offset : offset + _ANCHOR_KEY_LENGTH]
+        found = markdown_text.find(key, position) if key else -1
+        if found >= 0:
+            anchors.append((found, anchor))
+            position = found
+    return anchors
+
+
+def _to_markdown(element: Tag) -> SpecSection:
+    content = markdownify.markdownify(
+        str(element),
+        heading_style="ATX",
+        strip=["img", "picture", "video", "audio", "iframe"],
+    )
+    markdown = str(content).strip()
+    return SpecSection(markdown, _anchor_positions(element, markdown))
+
+
 def fetch_and_extract_text(url: str) -> str | None:
     """
     Fetches the HTML content from a URL and extracts the core textual content,
     stripping away navigation, footers, and boilerplate.
     Returns the content formatted as Markdown.
     """
+    section = fetch_page_section(url)
+    return section.markdown if section else None
+
+
+def fetch_page_section(url: str) -> SpecSection | None:
+    """Like fetch_and_extract_text, with the positions of the page's anchors."""
     html = fetch_raw_html(url)
     if html is None:
         return None
 
     soup = BeautifulSoup(html, "lxml")
+    _name_headings(soup)
 
     # Strip out boilerplate that isn't spec content
     for element in soup(
         ["nav", "script", "style", "footer", "head", "link", "meta", "noscript"]
     ):
         element.extract()
+    _separate_code_lines(soup)
 
     # Find the main content area. Specs usually use <main>, <div class="main">,
     # or just body.
@@ -473,46 +558,78 @@ def fetch_and_extract_text(url: str) -> str | None:
             a_tag.unwrap()
 
     # Convert HTML tree to markdown, omitting external URLs to save tokens.
-    content = markdownify.markdownify(
-        str(main_content),
-        heading_style="ATX",
-        strip=["img", "picture", "video", "audio", "iframe"],
-    )
-
-    content = content.strip()
-    if not content:
+    section = _to_markdown(main_content)
+    if not section.markdown:
         logger.warning(f"Could not extract meaningful text from {url}")
         return None
 
-    return content
+    return section
 
 
 _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _SECTIONING_TAGS = ("section", "article")
 
 
+def _name_headings(soup: Tag) -> None:
+    """Gives each heading without an id the name of the <a name> in it.
+
+    Older specs, such as CSS 2, mark sections with <a name> in the heading
+    instead of an id.
+    """
+    for heading in soup.find_all(_HEADING_TAGS):
+        if heading.get("id"):
+            continue
+        named = heading.find("a", attrs={"name": True})
+        if isinstance(named, Tag):
+            heading["id"] = named["name"]
+
+
+def _wraps_only_a_heading(tag: Tag | None) -> bool:
+    """Whether a tag holds a heading and at most its self-link, like the
+    <div class="header-wrapper"> ReSpec puts around headings."""
+    children = [c for c in tag.children if isinstance(c, Tag)] if tag else []
+    return (
+        bool(children)
+        and children[0].name in _HEADING_TAGS
+        and all(child.name == "a" for child in children[1:])
+    )
+
+
 def _find_section_root(target: Tag) -> Tag:
-    """Resolves the target element to the root of its section for slicing."""
+    """Resolves the target element to the root of its section for slicing.
+
+    An anchor inside a section (such as a <dfn>) resolves to the enclosing
+    <section>, or, in specs that don't wrap sections, to the nearest heading
+    before it.
+    """
     if target.name in _SECTIONING_TAGS or target.name in _HEADING_TAGS:
         return target
-    for ancestor in target.parents:
+    for ancestor in [target, *target.parents]:
         if not isinstance(ancestor, Tag):
             continue
+        if ancestor.name in ("main", "body"):
+            break
         if ancestor.name in _SECTIONING_TAGS:
             return ancestor
         first_child = next(
             (c for c in ancestor.children if isinstance(c, Tag)), None
         )
-        if first_child is not None and first_child.name in _HEADING_TAGS:
+        if (
+            first_child is not None
+            and first_child.name in _HEADING_TAGS
+            and not _wraps_only_a_heading(ancestor)
+        ):
             return ancestor
-    return target
+    heading = target.find_previous(_HEADING_TAGS)
+    return heading if isinstance(heading, Tag) else target
 
 
 def _slice_html_by_anchor(html: str, fragment: str) -> str | None:
     """Returns an HTML fragment containing just the section at `fragment`,
     or None if the anchor can't be found."""
     soup = BeautifulSoup(html, "lxml")
-    target = soup.find(id=fragment)
+    _name_headings(soup)
+    target = soup.find(id=fragment) or soup.find(id=unquote(fragment))
     if not isinstance(target, Tag):
         return None
 
@@ -523,10 +640,21 @@ def _slice_html_by_anchor(html: str, fragment: str) -> str | None:
 
     if root.name in _HEADING_TAGS:
         boundary_level = int(root.name[1])
+        if root.parent and _wraps_only_a_heading(root.parent):
+            root = root.parent
         collected = [str(root)]
         for sibling in root.next_siblings:
-            if isinstance(sibling, Tag) and sibling.name in _HEADING_TAGS:
-                if int(sibling.name[1]) <= boundary_level:
+            if isinstance(sibling, Tag):
+                heading = (
+                    sibling.find(_HEADING_TAGS)
+                    if _wraps_only_a_heading(sibling)
+                    else sibling
+                )
+                if (
+                    isinstance(heading, Tag)
+                    and heading.name in _HEADING_TAGS
+                    and int(heading.name[1]) <= boundary_level
+                ):
                     break
             collected.append(str(sibling))
         return "".join(collected)
@@ -534,23 +662,19 @@ def _slice_html_by_anchor(html: str, fragment: str) -> str | None:
     return str(root)
 
 
-def _section_to_markdown(section_html: str) -> str:
+def _section_to_markdown(section_html: str) -> SpecSection:
     """Converts a sliced HTML section to Markdown."""
     soup = BeautifulSoup(section_html, "lxml")
     for element in soup(
         ["nav", "script", "style", "footer", "head", "link", "meta", "noscript"]
     ):
         element.extract()
+    _separate_code_lines(soup)
     for a_tag in soup.find_all("a"):
         href = a_tag.get("href")
         if not isinstance(href, str) or not href.startswith("#"):
             a_tag.unwrap()
-    content = markdownify.markdownify(
-        str(soup),
-        heading_style="ATX",
-        strip=["img", "picture", "video", "audio", "iframe"],
-    )
-    return str(content).strip()
+    return _to_markdown(soup)
 
 
 def fetch_and_slice_spec(spec_url: str, warn: Any = None) -> str | None:
@@ -566,10 +690,16 @@ def fetch_and_slice_spec(spec_url: str, warn: Any = None) -> str | None:
         Markdown of the sliced section (or full document), or None if
         the fetch failed.
     """
+    section = fetch_spec_section(spec_url, warn)
+    return section.markdown if section else None
+
+
+def fetch_spec_section(spec_url: str, warn: Any = None) -> SpecSection | None:
+    """Like fetch_and_slice_spec, with the positions of the spec's anchors."""
     parsed = urlparse(spec_url)
     fragment = parsed.fragment
     if not fragment:
-        return fetch_and_extract_text(spec_url)
+        return fetch_page_section(spec_url)
 
     base_url = spec_url.split("#", 1)[0]
     raw_html = fetch_raw_html(base_url)
@@ -583,7 +713,7 @@ def fetch_and_slice_spec(spec_url: str, warn: Any = None) -> str | None:
                 f"Anchor #{fragment} not found in {base_url}; falling back "
                 "to the full document."
             )
-        return fetch_and_extract_text(base_url)
+        return fetch_page_section(base_url)
 
     return _section_to_markdown(section_html)
 
