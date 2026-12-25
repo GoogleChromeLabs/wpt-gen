@@ -550,6 +550,7 @@ def evaluation_config(
             "requirements_extraction": "reasoning",
             "coverage_audit": "reasoning",
             "generation": "lightweight",
+            "evaluation": "reasoning",
         },
     )
 
@@ -604,6 +605,7 @@ async def test_run_evaluation_writes_report_when_agent_succeeds(
     assert report_path.is_file()
     contents = report_path.read_text(encoding="utf-8")
     assert "# Findings:" in contents
+    assert "Model: `smart`" in contents
     assert "### Finding 1 — missing charset" in contents
     assert "Strategy: distilled" in contents
     mock_agent.assert_awaited_once()

@@ -39,7 +39,7 @@ from wptgen.config import (
 )
 from wptgen.context import fetch_and_slice_spec
 from wptgen.llm import get_llm_client
-from wptgen.models import WorkflowContext, WorkflowError
+from wptgen.models import WorkflowContext, WorkflowError, WorkflowPhase
 from wptgen.phases.requirements_extraction import run_requirements_extraction
 from wptgen.ui import UIProvider
 from wptgen.utils import locate_snippet, read_test_source
@@ -448,7 +448,10 @@ async def run_evaluation(
 
     run_metadata: dict[str, Any] = {
         "provider": config.provider,
-        "model": config.default_model,
+        "model": (
+            config.get_model_for_phase(WorkflowPhase.EVALUATION)
+            or config.default_model
+        ),
         "categories": {
             "default": config.default_model,
             "lightweight": config.categories.get(

@@ -35,7 +35,7 @@ from wptgen.agents.provider import (
 from wptgen.agents.streaming import ADKStreamManager, StreamConfig
 from wptgen.agents.tools import _validate_safe_path, create_agent_tools
 from wptgen.config import SKILLS_DIR, Config
-from wptgen.models import TestType, WorkflowContext
+from wptgen.models import TestType, WorkflowContext, WorkflowPhase
 from wptgen.ui import UIProvider
 
 
@@ -62,7 +62,12 @@ async def generate_test_with_adk(
     Returns:
         A list of tuples containing (file_path, file_content, suggestion_xml).
     """
-    model_string = qualify_adk_model(config, setup_adk_environment(config))
+    model_string = qualify_adk_model(
+        config,
+        setup_adk_environment(
+            config, config.get_model_for_phase(WorkflowPhase.GENERATION)
+        ),
+    )
     if not config.wpt_path:
         raise ValueError("WPT path is required to generate tests.")
     wpt_root = Path(config.wpt_path).resolve()

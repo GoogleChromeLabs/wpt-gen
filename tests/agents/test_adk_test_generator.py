@@ -108,7 +108,7 @@ async def test_generate_test_with_adk(
 
     # Mock environment setup to avoid needing real API keys during tests
     # Use gemini-pro to ensure coverage of the native thought-blocks logic
-    mocker.patch(
+    mock_setup = mocker.patch(
         "wptgen.agents.adk_test_generator.setup_adk_environment",
         return_value="gemini-pro",
     )
@@ -126,8 +126,8 @@ async def test_generate_test_with_adk(
         api_key="fake",
         wpt_path=str(wpt_root),
         output_dir=str(output_dir),
-        categories={},
-        phase_model_mapping={},
+        categories={"lightweight": "gemini-light"},
+        phase_model_mapping={"generation": "lightweight"},
     )
 
     context = WorkflowContext(
@@ -148,6 +148,7 @@ async def test_generate_test_with_adk(
         ui=mock_ui,
     )
 
+    mock_setup.assert_called_once_with(config, "gemini-light")
     assert len(results) == 1
     assert results[0][0] == test_file.resolve()
     assert "<!DOCTYPE html>" in results[0][1]

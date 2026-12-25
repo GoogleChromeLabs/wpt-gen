@@ -558,16 +558,15 @@ def test_init_command_global(
     assert "providers" in config_data
     assert "gemini" in config_data["providers"]
     assert (
-        config_data["providers"]["gemini"]["default_model"]
-        == "gemini-3.7-flash"
+        config_data["providers"]["gemini"]["default_model"] == "gemini-4-neon"
     )
     assert (
         config_data["providers"]["gemini"]["categories"]["lightweight"]
-        == "gemini-3.7-flash"
+        == "gemini-4-hydrogen"
     )
     assert (
         config_data["providers"]["gemini"]["categories"]["reasoning"]
-        == "gemini-3.7-flash"
+        == "gemini-4-neon"
     )
 
 

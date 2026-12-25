@@ -66,9 +66,9 @@ _PLACEHOLDER = re.compile(r"\{\{|\}\}|\{([A-Za-z_]\w*)([!:.\[][^{}]*)?\}")
 
 DEFAULT_PROVIDER_MODELS = {
     "gemini": {
-        "default": "gemini-3.7-flash",
-        "lightweight": "gemini-3.7-flash",
-        "reasoning": "gemini-3.7-flash",
+        "default": "gemini-4-neon",
+        "lightweight": "gemini-4-hydrogen",
+        "reasoning": "gemini-4-neon",
     },
     "openai": {
         "default": "gpt-5.2-high",
