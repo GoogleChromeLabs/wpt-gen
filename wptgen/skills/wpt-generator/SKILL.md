@@ -18,11 +18,12 @@ Extract the following elements from the `<test_suggestion>` XML snippet provided
 - `<feature_id>`: Used to find where the test should live.
 {% endif %}
 - `<description>`: The underlying requirement or specification behavior to test.
+- `<spec_quote>` (optional): The exact specification text the requirement comes from. Use it to check that your assertions match what the spec actually says.
 - `<spec_url>` (can be multiple): A link to the specification. You MUST include these exact URLs in the generated test (using `<link rel="help" href="...">` for HTML tests, or as a single-line comment for `.js` tests).
 
 ### 2. Locate the Test Directory
 {% if has_feature_id %}
-Determine where this test belongs in the repository by finding the corresponding `WEB_FEATURES.yml` file.
+Determine where this test belongs in the repository by finding where the feature's existing tests live.
 1. Use the `search_feature_tests` tool with the `<feature_id>` to find existing tests for this feature.
 2. Review the output to determine the target directory.
 {% else %}
@@ -54,7 +55,8 @@ Before creating a new file, rigorously check if the test logic belongs in existi
 6. **Naming Conflicts:** If a file with the proposed name already exists, you MUST either append the new test logic to the existing file (if logically appropriate) or generate a new unique filename by incrementing a numerical suffix (e.g., changing `-001.html` to `-002.html`) to prevent overwriting existing work.
 7. **Existing Test Expansion:** If you detect that the core assertion of the WPT test suggestion is already present in an existing test (i.e. a test perfectly matching the test suggestion exists), you MUST ensure all specification edge cases, permutations, or multi-level DOM configurations are thoroughly exercised, and expand the existing test file as necessary instead of creating a redundant new test.
    - **Handling `.tentative` files:** If an existing `.tentative` file matches your test suggestion, append your new test cases directly to it. **Do NOT remove the `.tentative` suffix or rename the file** to "upgrade" it unless explicitly instructed to do so by the user.
-
+{% if has_feature_id %}8. **Keep Tests Isolated to the Feature:** Write tests that exercise `<feature_id>` alone wherever possible. Only add to an existing file that `search_feature_tests` returns for `<feature_id>`; if the closest existing file covers a different feature, create a new file instead.
+{% endif %}
 ### 5. Load References & Generate the Test
 **Before writing any code**, you MUST read the appropriate style guides to ensure correct formatting and syntax:
 - For general guidelines (apply to all): See [wpt_style_guide.md](references/wpt_style_guide.md)
@@ -92,24 +94,10 @@ Before completing the task, you MUST validate that the code you generated is syn
    - **Self-Correct:** If the runner reports a `Harness Error`, `SyntaxError`, a timeout, or a failure that indicates a flaw in your test logic (e.g., calling an undefined helper function or making an incorrect assertion), you MUST use the `replace_in_file` or `write_file` tools to fix the bug, and re-run the test. Use `replace_in_file` whenever possible.
    - Repeat this execute-and-fix loop until the test executes successfully without syntax or harness errors. **Maximum 3 attempts.** If the test still fails after 3 correction attempts, stop debugging and proceed to finalize. *(Note: If the test fails because the browser genuinely does not support the feature, that is acceptable—your goal is to ensure the **test code** itself is valid.)*
 
-{% if has_feature_id %}
-### 7. Map the Test in WEB_FEATURES.yml
-Every generated test file MUST be explicitly mapped to the target `<feature_id>` (from Step 1) in the directory's `WEB_FEATURES.yml` file.
-1. **Check for File:** Look for `WEB_FEATURES.yml` in the directory where you created or modified the test using the `list_directory` tool.
-2. **Create if Missing:** If the file does not exist, create it using the `write_file` tool with the following structure:
-   ```yaml
-   features:
-   - name: <feature_id>
-     files:
-     - <new_test_file_name>
-   ```
-3. **Update if Existing:** If it exists, read it using `read_file` and update it using `write_file` to append your new test file name to the `files:` list under the matching `<feature_id>`. (If the test is already covered by an existing wildcard pattern belonging to the correct feature, you don't need to list it individually).
-4. **Prevent Collisions (CRITICAL):** Carefully review the other web feature IDs defined in the same `WEB_FEATURES.yml` file. If another feature uses a wildcard (like `- "**"` or `- "*.html"`) that would accidentally match your newly created test file, you MUST explicitly exclude your test from that feature by adding a negation line (e.g., `- "!<new_test_file_name>"`) to its `files:` list.
-
-{% endif %}
-
-### {% if has_feature_id %}8{% else %}7{% endif %}. Finalizing
+### 7. Finalizing
 - Ensure standard WPT scripts are included properly (if applicable) using absolute paths from the root server.
 - Ensure crashtests end with `-crash.html` if creating a new crashtest file.
+- **Do not edit `WEB_FEATURES.yml` files.**{% if maps_web_features %} wpt-gen maps every test you report to the feature after you finish, and checks the mapping with WPT's own tooling.{% endif %}
 - **Clean Up:** You MUST explicitly delete any temporary files you created in `.wpt-generator-tmp/` using the `delete_file` tool to ensure no temporary prototypes, scripts, or intermediate files are left behind in the repository.
-- Once the test is validated{% if has_feature_id %} and the `WEB_FEATURES.yml` file is mapped{% endif %}, your task is complete.
+- **Report every file:** Call `report_generation_complete` with every test file you created or modified, including references and helper files.{% if maps_web_features %} In `feature_mappings`, give each test file (not references or helpers) the web feature IDs it covers. This is normally just `<feature_id>`. List another feature only when the test can't avoid exercising it, and say why in `reason`; a person reviews these.{% endif %}
+- Once the test is validated, your task is complete.

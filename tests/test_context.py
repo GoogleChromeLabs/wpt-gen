@@ -14,6 +14,7 @@
 
 """Tests for context.py."""
 
+import json
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -24,14 +25,16 @@ from pytest_mock import MockerFixture
 
 from wptgen.context import (
     FeatureMetadata,
-    _resolve_patterns,
+    _section_to_markdown,
     _slice_html_by_anchor,
     extract_dependencies,
     extract_feature_metadata,
     extract_wpt_paths,
     fetch_and_extract_text,
+    SpecSection,
     fetch_and_slice_spec,
     fetch_feature_yaml,
+    fetch_spec_section,
     fetch_mdn_urls,
     fetch_remote_wpt_context,
     find_feature_tests,
@@ -40,9 +43,11 @@ from wptgen.context import (
     normalize_wpt_path,
     resolve_dependency_path,
     slug_for_spec_url,
+    squash_spec_text,
     validate_ip_against_ssrf,
     validate_wpt_paths,
 )
+from wptgen.web_features_manifest import WebFeaturesManifestError
 
 
 def test_is_wpt_test_file() -> None:
@@ -521,123 +526,87 @@ def test_fetch_and_extract_text_preserves_internal_links(
     assert "https://external.com" not in result
 
 
-def test_resolve_patterns_basic_and_recursive(tmp_path: Path) -> None:
-    """Test that _resolve_patterns correctly handles standard and recursive
-    globs.
-    """
-    # Create a mock directory structure
-    (tmp_path / "test1.html").touch()
-    (tmp_path / "test2.txt").touch()
-
-    sub_dir = tmp_path / "subfolder"
-    sub_dir.mkdir()
-    (sub_dir / "test3.html").touch()
-
-    # Also create a WEB_FEATURES.yml, which should be explicitly ignored
-    (tmp_path / "WEB_FEATURES.yml").touch()
-
-    # Look for all HTML files, including those in subdirectories
-    patterns = ["**/*.html"]
-    results = _resolve_patterns(tmp_path, patterns)
-
-    assert len(results) == 2
-    assert str(tmp_path / "test1.html") in results
-    assert str(sub_dir / "test3.html") in results
-    assert str(tmp_path / "test2.txt") not in results
-    assert str(tmp_path / "WEB_FEATURES.yml") not in results
+def _write_manifest(path: Path, data: dict[str, list[str]]) -> Path:
+    path.write_text(json.dumps({"version": 1, "data": data}), encoding="utf-8")
+    return path
 
 
-def test_resolve_patterns_negative_exclusion(tmp_path: Path) -> None:
-    """Test that negative patterns (!pattern) successfully remove files from
-    the set.
-    """
-    (tmp_path / "include_me.html").touch()
-    (tmp_path / "exclude_me.html").touch()
+def test_find_feature_tests_reads_manifest(tmp_path: Path) -> None:
+    """Tests come from WPT's manifest, mapped back to source files."""
+    wpt = tmp_path / "wpt"
+    (wpt / "css" / "css-grid").mkdir(parents=True)
+    (wpt / "css" / "css-grid" / "grid-001.html").touch()
+    (wpt / "css" / "css-grid" / "api.any.js").touch()
+    manifest = _write_manifest(
+        tmp_path / "manifest.json",
+        {
+            "grid": [
+                "/css/css-grid/grid-001.html",
+                "/css/css-grid/api.any.html",
+                "/css/css-grid/api.any.worker.html",
+            ],
+            "other": ["/css/css-grid/other.html"],
+        },
+    )
 
-    patterns = ["*.html", "!exclude_me.html"]
+    results = find_feature_tests(str(wpt), "grid", manifest)
 
-    results = _resolve_patterns(tmp_path, patterns)
-
-    assert len(results) == 1
-    assert str(tmp_path / "include_me.html") in results
-    assert str(tmp_path / "exclude_me.html") not in results
-
-
-def test_find_feature_tests_happy_path(tmp_path: Path) -> None:
-    """Test the full end-to-end scan for a specific feature."""
-    # Build the repository structure
-    feat_dir = tmp_path / "css" / "css-grid"
-    feat_dir.mkdir(parents=True)
-
-    # Create the YAML metadata file
-    yaml_content = """
-features:
-  - name: grid
-    files:
-      - "**/*.html"
-      - "!**/skip.html"
-  - name: other-feature
-    files:
-      - "other.html"
-  """
-    (feat_dir / "WEB_FEATURES.yml").write_text(yaml_content, encoding="utf-8")
-
-    # Create the test files
-    (feat_dir / "grid_test.html").touch()
-    (feat_dir / "skip.html").touch()
-
-    results = find_feature_tests(str(tmp_path), "grid")
-
-    assert len(results) == 1
-    assert results[0] == str(feat_dir / "grid_test.html")
+    assert results == [
+        str((wpt / "css" / "css-grid" / "api.any.js").resolve()),
+        str((wpt / "css" / "css-grid" / "grid-001.html").resolve()),
+    ]
 
 
-def test_find_feature_tests_missing_directory() -> None:
+def test_find_feature_tests_feature_not_in_manifest(tmp_path: Path) -> None:
+    """A feature with no mapped tests returns an empty list."""
+    wpt = tmp_path / "wpt"
+    wpt.mkdir()
+    manifest = _write_manifest(tmp_path / "manifest.json", {"grid": []})
+
+    assert not find_feature_tests(str(wpt), "non-existent-feature", manifest)
+
+
+def test_find_feature_tests_warns_on_unmapped_urls(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """URLs without a source file are reported, not silently dropped."""
+    wpt = tmp_path / "wpt"
+    wpt.mkdir()
+    (wpt / "present.html").touch()
+    manifest = _write_manifest(
+        tmp_path / "manifest.json",
+        {"grid": ["/present.html", "/missing.html"]},
+    )
+
+    with caplog.at_level("WARNING"):
+        results = find_feature_tests(str(wpt), "grid", manifest)
+
+    assert results == [str((wpt / "present.html").resolve())]
+    assert "1 test URL(s) mapped to 'grid'" in caplog.text
+    assert "/missing.html" in caplog.text
+
+
+def test_find_feature_tests_missing_directory(tmp_path: Path) -> None:
     """Test that an invalid repository path raises a ValueError."""
     with pytest.raises(
         ValueError, match="The directory provided does not exist"
     ):
-        find_feature_tests("/path/that/absolutely/does/not/exist", "grid")
+        find_feature_tests(
+            "/path/that/absolutely/does/not/exist",
+            "grid",
+            tmp_path / "manifest.json",
+        )
 
 
-def test_find_feature_tests_malformed_yaml(tmp_path: Path) -> None:
-    """Test that malformed YAML files are gracefully skipped without crashing
-    the loop.
-    """
-    # Create a broken YAML file
-    feat_dir = tmp_path / "broken-feature"
-    feat_dir.mkdir()
-    (feat_dir / "WEB_FEATURES.yml").write_text(
-        "features:\n - name: oops\n  bad_indent: true", encoding="utf-8"
-    )
+def test_find_feature_tests_invalid_manifest(tmp_path: Path) -> None:
+    """A bad manifest raises instead of looking like zero tests."""
+    wpt = tmp_path / "wpt"
+    wpt.mkdir()
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"version": 2, "data": {}}', encoding="utf-8")
 
-    # Create a valid one to ensure the loop continues after the error
-    valid_dir = tmp_path / "valid-feature"
-    valid_dir.mkdir()
-    (valid_dir / "WEB_FEATURES.yml").write_text(
-        "features:\n  - name: works\n    files:\n      - 'test.html'",
-        encoding="utf-8",
-    )
-    (valid_dir / "test.html").touch()
-
-    results = find_feature_tests(str(tmp_path), "works")
-    # It should have skipped the broken directory and found the valid one
-    assert len(results) == 1
-    assert results[0] == str(valid_dir / "test.html")
-
-
-def test_find_feature_tests_feature_not_found(tmp_path: Path) -> None:
-    """Test that if a feature ID is not in any YAML, it returns an empty
-    list.
-    """
-    (tmp_path / "WEB_FEATURES.yml").write_text(
-        "features:\n  - name: grid\n    files:\n      - '*.html'",
-        encoding="utf-8",
-    )
-
-    results = find_feature_tests(str(tmp_path), "non-existent-feature")
-
-    assert not results
+    with pytest.raises(WebFeaturesManifestError, match="version 2"):
+        find_feature_tests(str(wpt), "grid", manifest)
 
 
 def test_extract_dependencies() -> None:
@@ -748,30 +717,6 @@ def test_fetch_feature_yaml_not_a_dict(mocker: MockerFixture) -> None:
     assert fetch_feature_yaml("popover") is None
 
 
-def test_find_feature_tests_yaml_missing_features(tmp_path: Path) -> None:
-    """Test that YAML files without a 'features' key are skipped."""
-    feat_dir = tmp_path / "no-features"
-    feat_dir.mkdir()
-    (feat_dir / "WEB_FEATURES.yml").write_text(
-        "something: else", encoding="utf-8"
-    )
-
-    assert not find_feature_tests(str(tmp_path), "grid")
-
-
-def test_find_feature_tests_exception(
-    tmp_path: Path, mocker: MockerFixture
-) -> None:
-    """Test that exceptions during YAML processing are caught."""
-    feat_dir = tmp_path / "exception"
-    feat_dir.mkdir()
-    (feat_dir / "WEB_FEATURES.yml").touch()
-
-    # Mock open to raise an exception for this specific file
-    mocker.patch("builtins.open", side_effect=Exception("IO Error"))
-    assert not find_feature_tests(str(tmp_path), "grid")
-
-
 def test_resolve_dependency_path_invalid(tmp_path: Path) -> None:
     """Test that invalid paths (e.g. outside root) are handled."""
     wpt_root = tmp_path / "wpt"
@@ -822,6 +767,79 @@ def test_fetch_feature_yaml_draft(mocker: MockerFixture) -> None:
         == "https://raw.githubusercontent.com/web-platform-dx/"
         "web-features/main/features/draft/spec/draft-feature.yml"
     )
+
+
+def test_fetch_feature_yaml_uses_pinned_ref(mocker: MockerFixture) -> None:
+    """Test that a custom ref is used for released feature lookups."""
+    mock_urlopen = mocker.patch("wptgen.context._ssrf_safe_opener.open")
+    mock_response = mocker.MagicMock()
+    mock_response.read.return_value = b"name: 'Pinned'"
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    result = fetch_feature_yaml("popover", ref="abc123")
+
+    assert result == {"name": "Pinned"}
+    mock_urlopen.assert_called_once()
+    request_obj = mock_urlopen.call_args[0][0]
+    assert (
+        request_obj.full_url
+        == "https://raw.githubusercontent.com/web-platform-dx/"
+        "web-features/abc123/features/popover.yml"
+    )
+
+
+def test_fetch_feature_yaml_draft_uses_pinned_ref(
+    mocker: MockerFixture,
+) -> None:
+    """Test that a custom ref is used for draft feature lookups."""
+    mock_urlopen = mocker.patch("wptgen.context._ssrf_safe_opener.open")
+    mock_response = mocker.MagicMock()
+    mock_response.read.return_value = b"name: 'Pinned Draft'"
+    mock_urlopen.return_value.__enter__.return_value = mock_response
+
+    result = fetch_feature_yaml("draft-feature", draft=True, ref="abc123")
+
+    assert result == {"name": "Pinned Draft"}
+    mock_urlopen.assert_called_once()
+    request_obj = mock_urlopen.call_args[0][0]
+    assert (
+        request_obj.full_url
+        == "https://raw.githubusercontent.com/web-platform-dx/"
+        "web-features/abc123/features/draft/spec/draft-feature.yml"
+    )
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "",
+        " ",
+        "main ",
+        "main..",
+        "../main",
+        "main/",
+        "main.",
+        "ma in",
+        "main?x",
+        "main#x",
+        "main:main",
+        "main\\x",
+        "main\n",
+    ],
+)
+def test_fetch_feature_yaml_rejects_invalid_ref(
+    ref: str, mocker: MockerFixture
+) -> None:
+    """Unsafe refs are rejected before any URL is built."""
+    mock_urlopen = mocker.patch("wptgen.context._ssrf_safe_opener.open")
+
+    with pytest.raises(
+        ValueError,
+        match="Invalid web-features ref|must be a non-empty string",
+    ):
+        fetch_feature_yaml("popover", ref=ref)
+
+    mock_urlopen.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -957,6 +975,86 @@ def test_slice_html_by_inline_anchor_walks_to_enclosing_section() -> None:
     assert "other content" not in sliced
 
 
+def test_slice_html_by_inline_anchor_without_sections_uses_previous_heading() -> (
+    None
+):
+    """In a spec without <section> wrappers, a <dfn> anchor slices from the
+    nearest heading before it, not the whole document or the <dfn> alone."""
+    html = """
+    <html><body><main>
+    <h2 id="intro">Intro</h2>
+    <p>intro content</p>
+    <h3 id="dialog">The dialog element</h3>
+    <p>The <dfn id="attr-dialog-closedby">closedby</dfn> attribute...</p>
+    <h4>Sub</h4>
+    <p>sub content</p>
+    <h3 id="next">Next element</h3>
+    <p>should be excluded</p>
+    </main></body></html>
+    """
+    sliced = _slice_html_by_anchor(html, "attr-dialog-closedby")
+    assert sliced is not None
+    assert "The dialog element" in sliced
+    assert "sub content" in sliced
+    assert "intro content" not in sliced
+    assert "should be excluded" not in sliced
+
+
+def test_slice_html_by_clause_anchor_returns_clause() -> None:
+    """An anchor on an element whose first child is a heading returns that
+    element, not its parent (as in ECMAScript's <emu-clause>)."""
+    html = """
+    <html><body>
+    <emu-clause id="sec-array-prototype">
+      <h1>Properties of the Array Prototype Object</h1>
+      <emu-clause id="sec-array.prototype.at">
+        <h1>Array.prototype.at ( index )</h1>
+        <p>at steps</p>
+      </emu-clause>
+      <emu-clause id="sec-array.prototype.concat">
+        <h1>Array.prototype.concat ( ...items )</h1>
+      </emu-clause>
+    </emu-clause>
+    </body></html>
+    """
+    sliced = _slice_html_by_anchor(html, "sec-array.prototype.at")
+    assert sliced is not None
+    assert "at steps" in sliced
+    assert "concat" not in sliced
+
+
+@pytest.mark.parametrize("sections", [True, False])
+@pytest.mark.parametrize("fragment", ["x-gamepad", "dom-gamepad"])
+def test_slice_html_by_anchor_in_respec_heading_wrapper(
+    fragment: str, sections: bool
+) -> None:
+    """ReSpec wraps each heading in a <div>; the slice is the whole section,
+    not only the heading."""
+    open_tag, close_tag = ("<section>", "</section>") if sections else ("", "")
+    html = f"""
+    <html><body>
+    {open_tag}<div class="header-wrapper"><h2 id="x-gamepad"><bdi>4. </bdi>
+    <dfn id="dom-gamepad">Gamepad</dfn></h2>
+    <a class="self-link" href="#gamepad"></a></div>
+    <p>section content</p>{close_tag}
+    {open_tag}<div class="header-wrapper"><h2 id="next">Next</h2>
+    <a class="self-link" href="#next"></a></div>
+    <p>excluded</p>{close_tag}
+    </body></html>
+    """
+    sliced = _slice_html_by_anchor(html, fragment)
+    assert sliced is not None
+    assert "section content" in sliced
+    assert "excluded" not in sliced
+
+
+def test_slice_html_by_percent_encoded_anchor() -> None:
+    html = "<html><body><h2 id='sec-%typedarray%.of'>Of</h2></body></html>"
+    sliced = _slice_html_by_anchor(html, "sec-%25typedarray%25.of")
+    assert sliced is not None
+    assert "Of" in sliced
+
+
 def test_slice_html_by_anchor_missing_returns_none() -> None:
     """A missing anchor returns None so callers can fall back."""
     html = "<html><body><h2 id='real'>Real</h2></body></html>"
@@ -986,6 +1084,27 @@ def test_slice_html_by_heading_anchor_higher_level_boundary() -> None:
     assert "Higher" not in sliced
 
 
+def test_slice_html_by_named_anchor_in_heading() -> None:
+    """A section marked by <a name> in its heading, as in CSS 2, is sliced
+    like one with an id, and its name is recorded as an anchor."""
+    html = """
+    <html><body>
+    <h3>10.6.6 <a name="block-root-margin">Other</a></h3>
+    <p>excluded</p>
+    <h3>10.6.7 <a name="root-height">'Auto' heights</a></h3>
+    <p>Absolutely positioned children are ignored.
+    <h2>10.7 <a name="min-max-heights">Minimum heights</a></h2>
+    <p>also excluded</p>
+    </body></html>
+    """
+    sliced = _slice_html_by_anchor(html, "root-height")
+    assert sliced is not None
+    section = _section_to_markdown(sliced)
+    assert "Absolutely positioned children are ignored." in section.markdown
+    assert "excluded" not in section.markdown
+    assert section.anchors == [(0, "root-height")]
+
+
 # ---------------------------------------------------------------------------
 # fetch_and_slice_spec (slicer + fetch integration)
 # ---------------------------------------------------------------------------
@@ -994,10 +1113,10 @@ def test_slice_html_by_heading_anchor_higher_level_boundary() -> None:
 def test_fetch_and_slice_spec_without_fragment_uses_full_extract(
     mocker: MockerFixture,
 ) -> None:
-    """A URL with no fragment delegates to fetch_and_extract_text."""
+    """A URL with no fragment delegates to fetch_page_section."""
     mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     raw_html_mock = mocker.patch("wptgen.context.fetch_raw_html")
 
@@ -1019,7 +1138,7 @@ def test_fetch_and_slice_spec_with_fragment_slices(
     </body></html>
     """
     mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
-    fallback_mock = mocker.patch("wptgen.context.fetch_and_extract_text")
+    fallback_mock = mocker.patch("wptgen.context.fetch_page_section")
 
     result = fetch_and_slice_spec("https://example.com/spec/#video")
     assert result is not None
@@ -1027,6 +1146,55 @@ def test_fetch_and_slice_spec_with_fragment_slices(
     assert "represents a video" in result
     assert "excluded" not in result
     fallback_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("fragment", ["", "#algorithm"])
+def test_fetch_and_slice_spec_keeps_line_numbered_code_lines(
+    mocker: MockerFixture, fragment: str
+) -> None:
+    """Line-numbered code blocks keep one line of code per line."""
+    raw_html = (
+        '<html><body><h2 id="algorithm">Algorithm</h2>'
+        '<pre class="line-numbered">'
+        '<span class="line-no" data-line="1"></span>'
+        '<span class="line">// Comment.</span>'
+        '<span class="line-no" data-line="2"></span><span class="line"></span>'
+        '<span class="line-no" data-line="3"></span>'
+        '<span class="line">const a = 1;</span>'
+        "</pre></body></html>"
+    )
+    mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
+
+    result = fetch_and_slice_spec(f"https://example.com/spec/{fragment}")
+    assert result is not None
+    assert "// Comment.\n\nconst a = 1;" in result
+
+
+def test_fetch_spec_section_records_anchor_positions(
+    mocker: MockerFixture,
+) -> None:
+    """Anchors are recorded where their text falls in the Markdown."""
+    raw_html = (
+        '<html><body><h2 id="api">The API</h2>'
+        '<p>The <dfn id="dom-x-go">go()</dfn> method starts.</p>'
+        "<ol><li><p>Throw a <a href='#e'>TypeError</a>.</p></li></ol>"
+        '<p>The <dfn id="dom-x-stop">stop()</dfn> method ends.</p>'
+        "</body></html>"
+    )
+    mocker.patch("wptgen.context.fetch_raw_html", return_value=raw_html)
+
+    section = fetch_spec_section("https://example.com/spec/#api")
+    assert section is not None
+    text = squash_spec_text(section.markdown)
+    assert [anchor for _, anchor in section.anchors] == [
+        "api",
+        "dom-x-go",
+        "dom-x-stop",
+    ]
+    positions = {anchor: pos for pos, anchor in section.anchors}
+    assert text.index("gomethodstarts") == positions["dom-x-go"]
+    assert text.index("throwatypeerror") > positions["dom-x-go"]
+    assert text.index("stopmethodends") == positions["dom-x-stop"]
 
 
 def test_fetch_and_slice_spec_missing_anchor_falls_back_to_full(
@@ -1038,8 +1206,8 @@ def test_fetch_and_slice_spec_missing_anchor_falls_back_to_full(
         return_value="<html><body><p>no anchors</p></body></html>",
     )
     fallback_mock = mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     warn = mocker.MagicMock()
 
@@ -1060,8 +1228,8 @@ def test_fetch_and_slice_spec_missing_anchor_without_warn_callback(
         return_value="<html><body><p>no anchors</p></body></html>",
     )
     mocker.patch(
-        "wptgen.context.fetch_and_extract_text",
-        return_value="full document markdown",
+        "wptgen.context.fetch_page_section",
+        return_value=SpecSection("full document markdown"),
     )
     # No `warn` kwarg passed; should still succeed.
     assert (
@@ -1074,7 +1242,7 @@ def test_fetch_and_slice_spec_raw_fetch_failure_returns_none(
     mocker: MockerFixture,
 ) -> None:
     mocker.patch("wptgen.context.fetch_raw_html", return_value=None)
-    mocker.patch("wptgen.context.fetch_and_extract_text")
+    mocker.patch("wptgen.context.fetch_page_section")
     assert fetch_and_slice_spec("https://example.com/spec/#anything") is None
 
 

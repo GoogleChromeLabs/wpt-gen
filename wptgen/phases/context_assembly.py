@@ -19,6 +19,7 @@ import asyncio
 from wptgen.config import Config
 from wptgen.context import (
     FeatureMetadata,
+    SpecSection,
     extract_feature_metadata,
     extract_wpt_paths,
     fetch_and_extract_text,
@@ -26,12 +27,57 @@ from wptgen.context import (
     fetch_feature_yaml,
     fetch_mdn_urls,
     fetch_remote_wpt_context,
+    fetch_spec_section,
     find_feature_tests,
     gather_local_test_context,
     validate_wpt_paths,
 )
-from wptgen.models import WorkflowContext, WPTContext
+from wptgen.models import WorkflowContext, WorkflowError, WPTContext
 from wptgen.ui import UIProvider
+from wptgen.web_features_manifest import (
+    ResolvedManifest,
+    WebFeaturesManifestError,
+    resolve_manifest,
+)
+
+# Above this many mapped tests, audit prompts get very large.
+LARGE_FEATURE_TEST_COUNT = 100
+
+
+async def resolve_web_features_manifest(
+    config: Config, ui: UIProvider
+) -> ResolvedManifest:
+    """Resolves the web-features manifest for the configured WPT checkout.
+
+    Raises:
+        WorkflowError: If the manifest can't be built.
+    """
+    assert config.wpt_path, "wpt_path is required to resolve the manifest"
+    assert config.cache_path, "cache_path is required to resolve the manifest"
+    try:
+        resolved = await asyncio.to_thread(
+            resolve_manifest,
+            config.wpt_path,
+            config.cache_path,
+            rebuild=config.rebuild_web_features_manifest,
+            notify=ui.print,
+            tools_root=config.wpt_tools_path,
+            python=config.python_command,
+        )
+    except WebFeaturesManifestError as e:
+        ui.error(f"Could not get WPT's web-features manifest: {e}")
+        raise WorkflowError(str(e)) from e
+
+    ui.info(
+        f"WPT checkout: {resolved.checkout.describe()}. Web-features "
+        f"manifest built {resolved.created_at}."
+    )
+    if resolved.checkout.dirty:
+        ui.warning(
+            "The WPT checkout has uncommitted changes. The web-features "
+            "manifest for this run includes them."
+        )
+    return resolved
 
 
 async def run_context_assembly(
@@ -53,6 +99,11 @@ async def run_context_assembly(
     """
     ui.on_phase_start(1, "Context Assembly")
 
+    # Resolve first, so a broken WPT setup fails before any other work.
+    manifest: ResolvedManifest | None = None
+    if config.wpt_path:
+        manifest = await resolve_web_features_manifest(config, ui)
+
     if config.chromestatus:
         metadata = await asyncio.to_thread(
             fetch_chromestatus_metadata, feature_id
@@ -61,7 +112,9 @@ async def run_context_assembly(
             ui.error(f"Feature {feature_id} not found on ChromeStatus.")
             return None
     else:
-        feature_data = fetch_feature_yaml(feature_id, draft=config.draft)
+        feature_data = fetch_feature_yaml(
+            feature_id, draft=config.draft, ref=config.web_features_ref
+        )
         if not feature_data:
             if config.spec_urls and config.feature_description:
                 ui.warning(
@@ -97,19 +150,21 @@ async def run_context_assembly(
 
     ui.print("\nFetching spec content...")
     with ui.status("Fetching and extracting text..."):
-        results = await asyncio.gather(
+        spec_results = await asyncio.gather(
             *[
-                asyncio.to_thread(fetch_and_extract_text, url)
+                asyncio.to_thread(fetch_spec_section, url, ui.warning)
                 for url in metadata.specs
             ],
             return_exceptions=True,
         )
         spec_contents: dict[str, str] = {}
-        for url, res in zip(metadata.specs, results, strict=True):
-            if isinstance(res, Exception):
-                ui.warning(f"Failed to fetch spec ({url}): {res}")
-            elif isinstance(res, str):
-                spec_contents[url] = res
+        spec_anchors: dict[str, list[tuple[int, str]]] = {}
+        for url, section in zip(metadata.specs, spec_results, strict=True):
+            if isinstance(section, Exception):
+                ui.warning(f"Failed to fetch spec ({url}): {section}")
+            elif isinstance(section, SpecSection):
+                spec_contents[url] = section.markdown
+                spec_anchors[url] = section.anchors
 
     if not spec_contents:
         ui.error("Failed to extract spec content.")
@@ -150,7 +205,21 @@ async def run_context_assembly(
             "Scanning local WPT repository for existing tests and "
             "dependencies..."
         )
-        test_paths = find_feature_tests(config.wpt_path, feature_id)
+        assert manifest is not None
+        test_paths = find_feature_tests(
+            config.wpt_path, feature_id, manifest.path
+        )
+        if len(test_paths) > LARGE_FEATURE_TEST_COUNT:
+            ui.warning(
+                f"WPT maps {len(test_paths)} tests to '{feature_id}'. All of "
+                "them will be loaded into the audit, which may make its "
+                "prompts very large."
+            )
+        elif test_paths:
+            ui.print(
+                f"Found {len(test_paths)} test(s) mapped to '{feature_id}' "
+                "in WPT's web-features manifest."
+            )
 
         # If ChromeStatus is enabled, extract and validate tests from wpt_descr
         if config.chromestatus and metadata.wpt_descr:
@@ -192,7 +261,16 @@ async def run_context_assembly(
         raise ValueError("WPT path must be configured for CLI usage.")
 
     if not test_paths and config.wpt_path:
-        ui.warning("No existing Web Platform Tests were successfully loaded.")
+        ui.warning(
+            "No existing Web Platform Tests were loaded: WPT's web-features "
+            f"manifest maps no tests to '{feature_id}'"
+            + (
+                " and ChromeStatus listed none that exist locally"
+                if config.chromestatus
+                else ""
+            )
+            + ". The audit will treat every requirement as uncovered."
+        )
 
     mdn_contents: list[str] | None = None
     if config.include_mdn_docs and not config.chromestatus:
@@ -241,8 +319,10 @@ async def run_context_assembly(
         feature_id=feature_id,
         metadata=metadata,
         spec_contents=spec_contents,
+        spec_anchors=spec_anchors,
         explainer_contents=explainer_contents,
         mdn_contents=mdn_contents,
         wpt_context=wpt_context,
         wpt_urls=extracted_wpt_urls,
+        web_features_manifest=manifest,
     )

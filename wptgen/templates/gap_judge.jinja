@@ -1,0 +1,16 @@
+Decide which of these behaviors the test suggestion would test.
+
+Answer with the report_judgment tool only.
+Report a behavior's id when a test written from the suggestion would check it: the same condition and the same expected result.
+When a behavior lists several attributes or methods, checking one of them is enough.
+These behaviors share a spec definition or some wording with the suggestion, which isn't enough on its own.
+Leave out a behavior that is only related, or that the suggestion checks a different case of.
+Report an empty list when no behavior fits.
+
+Behaviors:
+{% for behavior in behaviors -%}
+- {{ behavior.behavior_id }}: {{ behavior.behavior }}
+{% endfor %}
+Suggestion: {{ suggestion.description }}
+Suggestion anchors: {{ anchors }}
+Spec quote: {{ quote }}

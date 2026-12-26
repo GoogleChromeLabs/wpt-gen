@@ -19,7 +19,7 @@ Browser interoperability is critical for the web. While the W3C and WHATWG write
 ## Key Features
 
 *   **Context Assembly:** Automatically resolves Web Feature IDs (via `web-features`) to fetch specification and MDN documentation (if available), using BeautifulSoup and Markdownify to preserve critical code blocks and semantic structure.
-*   **Deep Local Analysis:** Scans your local WPT repository using `WEB_FEATURES.yml` metadata to identify existing tests and their dependencies.
+*   **Deep Local Analysis:** Uses WPT's web-features manifest for your local checkout to identify a feature's existing tests and their dependencies.
 *   **Gap Analysis:** Compares technical requirements synthesized from specifications against current test coverage to pinpoint missing assertions.
 *   **Test Suggestions:** Brainstorms specific, actionable test scenarios (test suggestions) that address identified gaps.
 *   **Automated Generation:** Produces atomic, WPT-compliant HTML and JavaScript test files based on user-approved test suggestions using an autonomous agent powered by `google-adk`.
@@ -58,6 +58,10 @@ flowchart TD
         G --> H{{Generate WPT Tests}}
     end
 
+    subgraph Phase5[Phase 5: Web Features Mapping]
+        H --> M[Map Tests in WEB_FEATURES.yml]
+    end
+
     classDef llm fill:#4B0082,stroke:#333,stroke-width:2px;
     class E,F,H llm;
 ```
@@ -70,6 +74,7 @@ For an in-depth explanation of the internal logic, inputs, outputs, and LLM inte
 2.  **Phase 2: Requirements Extraction:** Uses an LLM to synthesize specification text into structured, granular technical requirements. Supports parallel and iterative extraction modes for complex specs.
 3.  **Phase 3: Coverage Audit:** Performs a delta analysis by comparing the synthesized requirements against the local test suite. This phase outputs an audit worksheet and high-level test suggestions.
 4.  **Phase 4: Test Generation:** Translates user-selected test suggestions into functional WPT-compliant code (Testharness, Reftests, or Crashtests) using an autonomous agent powered by `google-adk`, which leverages specialized file-system tools and style guide instructions.
+5.  **Phase 5: Web Features Mapping:** Maps each generated test to its web features in `WEB_FEATURES.yml`, after you confirm the mappings, and checks the result with WPT's web-features manifest. `--no-wf-yml-update` turns it off.
 
 ## Prerequisites
 
@@ -128,10 +133,10 @@ wpt_path: /path/to/your/local/wpt  # Path to your local WPT checkout
 
 providers:
   gemini:
-    default_model: gemini-3.7-flash
+    default_model: gemini-4-neon
     categories:
-      lightweight: gemini-3.7-flash
-      reasoning: gemini-3.7-flash
+      lightweight: gemini-4-hydrogen
+      reasoning: gemini-4-neon
   openai:
     default_model: gpt-5.2-high
     categories:
@@ -150,7 +155,7 @@ phase_model_mapping:
   generation: lightweight
 ```
 
-By default, tests run and lint with WPT's own `./wpt run` and `./wpt lint` in `wpt_path`. To configure these commands, use these options:
+By default, wpt-gen uses WPT's own tools in `wpt_path`: `./wpt run` and `./wpt lint` for tests, and `./wpt web-features-manifest` to find the tests mapped to a feature. To use other tools, use these options:
 
 | Setting | Description |
 | :--- | :--- |
@@ -158,6 +163,8 @@ By default, tests run and lint with WPT's own `./wpt run` and `./wpt lint` in `w
 | `lint_command` | Command that lints one test, as a list of arguments. |
 | `command_cwd` | Folder the two commands run in. Defaults to the current folder. |
 | `test_timeout` / `lint_timeout` | Defaults: 60 and 15. |
+| `wpt_tools_path` | Folder holding WPT's `tools/`, if not `wpt_path`. wpt-gen builds the web-features manifest and classifies test files with these tools. |
+| `python_command` | The Python that classifies test files, and builds the manifest when `wpt_tools_path` is set or on Windows. It needs PyYAML. Defaults to wpt-gen's own Python. |
 
 The commands may use `{wpt_path}`, `{test_path}` (relative to `wpt_path`) and `{abs_test_path}`, and must pass one of the last two, since wpt-gen runs and lints one test at a time. `test_command` also takes `{log_path}`. Relative paths are relative to the current folder.
 
@@ -171,7 +178,7 @@ You can use the built-in `config` command group to view or modify your settings 
 - **Update Configuration:** Use dot-notation to set specific values.
   ```bash
   wpt-gen config set default_provider "openai"
-  wpt-gen config set providers.gemini.default_model "gemini-3.7-flash"
+  wpt-gen config set providers.gemini.default_model "gemini-4-neon"
   ```
 
 ## Usage
@@ -253,6 +260,8 @@ WPT-Gen can write and run tests in Chromium's copy of WPT with Chromium's own to
 
 ```yaml
 wpt_path: third_party/blink/web_tests/external/wpt
+wpt_tools_path: third_party/wpt_tools/src
+python_command: vpython3
 test_timeout: 180
 lint_timeout: 30
 test_command: ["vpython3", "third_party/blink/tools/run_wpt_tests.py", "-t", "Default", "-p", "headless_shell", "--no-show-results", "--no-retry-failures", "--ignore-default-expectations", "--skipped=ignore", "--log-raw={log_path}", "external/wpt/{test_path}"]

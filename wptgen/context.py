@@ -23,16 +23,19 @@ import socket
 import urllib.error
 import urllib.request
 import asyncio
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import markdownify
 import yaml
 from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString, PreformattedString
 
 from wptgen.models import DataSource, FeatureMetadata, WPTContext
 from wptgen.utils import MAX_RETRIES, retry
+from wptgen.web_features_manifest import feature_test_paths
 
 __all__ = ["DataSource", "FeatureMetadata", "WPTContext"]
 
@@ -72,9 +75,29 @@ MDN_MAPPINGS_URL = (
     "web-features-mappings/main/mappings/mdn-docs.json"
 )
 
+_WEB_FEATURES_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def _validate_web_features_ref(ref: str) -> str:
+    """Validates a web-features git ref used in a raw.githubusercontent URL."""
+    if not isinstance(ref, str) or not ref or ref.strip() != ref:
+        raise ValueError(
+            "web-features ref must be a non-empty string without surrounding "
+            "whitespace"
+        )
+    if (
+        not _WEB_FEATURES_REF_RE.fullmatch(ref)
+        or ".." in ref
+        or "//" in ref
+        or ref.endswith("/")
+        or ref.endswith(".")
+    ):
+        raise ValueError(f"Invalid web-features ref: {ref!r}")
+    return ref
+
 
 def fetch_feature_yaml(
-    feature_id: str, draft: bool = False
+    feature_id: str, draft: bool = False, ref: str = "main"
 ) -> dict[str, Any] | None:
     """
     Fetches the YAML definition for a given web feature ID from the
@@ -82,15 +105,16 @@ def fetch_feature_yaml(
 
     Returns the parsed YAML dictionary, or None if the feature ID is not found.
     """
+    ref = _validate_web_features_ref(ref)
     if draft:
         url = (
             "https://raw.githubusercontent.com/web-platform-dx/web-features/"
-            f"main/features/draft/spec/{feature_id}.yml"
+            f"{ref}/features/draft/spec/{feature_id}.yml"
         )
     else:
         url = (
             "https://raw.githubusercontent.com/web-platform-dx/web-features/"
-            f"main/features/{feature_id}.yml"
+            f"{ref}/features/{feature_id}.yml"
         )
 
     try:
@@ -434,23 +458,106 @@ def fetch_raw_html(url: str) -> str | None:
         return None
 
 
+def _separate_code_lines(soup: BeautifulSoup) -> None:
+    """Ends each line of a line-numbered code block with a newline.
+
+    Bikeshed wraps each line in a <span> and leaves the line breaks to CSS.
+    """
+    for line in soup.select("pre span.line-no + span.line"):
+        line.append("\n")
+
+
+@dataclass
+class SpecSection:
+    """Spec text as Markdown, with the positions of the spec's anchors."""
+
+    markdown: str
+    # (position, id) for each definition, heading and section id, in document
+    # order. A position counts characters of squash_spec_text(markdown).
+    anchors: list[tuple[int, str]] = field(default_factory=list)
+
+
+_MARKDOWN_LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")
+_MARKDOWN_LIST_NUMBER_RE = re.compile(r"^\s*\d+\.\s", re.MULTILINE)
+_NOT_ALPHANUMERIC_RE = re.compile(r"[^a-z0-9]+")
+
+# Characters of spec text after an anchor that locate it in the Markdown.
+_ANCHOR_KEY_LENGTH = 32
+
+
+def squash_spec_text(text: str) -> str:
+    """Lowercase letters and digits of spec Markdown, without link targets or
+    list numbers, so text copied from it can be found again."""
+    text = _MARKDOWN_LINK_TARGET_RE.sub("]", text)
+    text = _MARKDOWN_LIST_NUMBER_RE.sub("", text)
+    return _NOT_ALPHANUMERIC_RE.sub("", text.lower())
+
+
+def _anchor_positions(element: Tag, markdown: str) -> list[tuple[int, str]]:
+    """Finds where each anchor in `element` falls in its Markdown."""
+    parts: list[str] = []
+    marks: list[tuple[int, str]] = []
+    length = 0
+    anchor_tags = ("dfn", *_HEADING_TAGS, *_SECTIONING_TAGS)
+    for node in [element, *element.descendants]:
+        if isinstance(node, NavigableString) and not isinstance(
+            node, PreformattedString
+        ):
+            part = _NOT_ALPHANUMERIC_RE.sub("", node.lower())
+            parts.append(part)
+            length += len(part)
+        elif isinstance(node, Tag) and node.name in anchor_tags:
+            anchor = node.get("id")
+            if isinstance(anchor, str) and anchor:
+                marks.append((length, anchor))
+    html_text = "".join(parts)
+    markdown_text = squash_spec_text(markdown)
+    anchors: list[tuple[int, str]] = []
+    position = 0
+    for offset, anchor in marks:
+        key = html_text[offset : offset + _ANCHOR_KEY_LENGTH]
+        found = markdown_text.find(key, position) if key else -1
+        if found >= 0:
+            anchors.append((found, anchor))
+            position = found
+    return anchors
+
+
+def _to_markdown(element: Tag) -> SpecSection:
+    content = markdownify.markdownify(
+        str(element),
+        heading_style="ATX",
+        strip=["img", "picture", "video", "audio", "iframe"],
+    )
+    markdown = str(content).strip()
+    return SpecSection(markdown, _anchor_positions(element, markdown))
+
+
 def fetch_and_extract_text(url: str) -> str | None:
     """
     Fetches the HTML content from a URL and extracts the core textual content,
     stripping away navigation, footers, and boilerplate.
     Returns the content formatted as Markdown.
     """
+    section = fetch_page_section(url)
+    return section.markdown if section else None
+
+
+def fetch_page_section(url: str) -> SpecSection | None:
+    """Like fetch_and_extract_text, with the positions of the page's anchors."""
     html = fetch_raw_html(url)
     if html is None:
         return None
 
     soup = BeautifulSoup(html, "lxml")
+    _name_headings(soup)
 
     # Strip out boilerplate that isn't spec content
     for element in soup(
         ["nav", "script", "style", "footer", "head", "link", "meta", "noscript"]
     ):
         element.extract()
+    _separate_code_lines(soup)
 
     # Find the main content area. Specs usually use <main>, <div class="main">,
     # or just body.
@@ -472,46 +579,78 @@ def fetch_and_extract_text(url: str) -> str | None:
             a_tag.unwrap()
 
     # Convert HTML tree to markdown, omitting external URLs to save tokens.
-    content = markdownify.markdownify(
-        str(main_content),
-        heading_style="ATX",
-        strip=["img", "picture", "video", "audio", "iframe"],
-    )
-
-    content = content.strip()
-    if not content:
+    section = _to_markdown(main_content)
+    if not section.markdown:
         logger.warning(f"Could not extract meaningful text from {url}")
         return None
 
-    return content
+    return section
 
 
 _HEADING_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _SECTIONING_TAGS = ("section", "article")
 
 
+def _name_headings(soup: Tag) -> None:
+    """Gives each heading without an id the name of the <a name> in it.
+
+    Older specs, such as CSS 2, mark sections with <a name> in the heading
+    instead of an id.
+    """
+    for heading in soup.find_all(_HEADING_TAGS):
+        if heading.get("id"):
+            continue
+        named = heading.find("a", attrs={"name": True})
+        if isinstance(named, Tag):
+            heading["id"] = named["name"]
+
+
+def _wraps_only_a_heading(tag: Tag | None) -> bool:
+    """Whether a tag holds a heading and at most its self-link, like the
+    <div class="header-wrapper"> ReSpec puts around headings."""
+    children = [c for c in tag.children if isinstance(c, Tag)] if tag else []
+    return (
+        bool(children)
+        and children[0].name in _HEADING_TAGS
+        and all(child.name == "a" for child in children[1:])
+    )
+
+
 def _find_section_root(target: Tag) -> Tag:
-    """Resolves the target element to the root of its section for slicing."""
+    """Resolves the target element to the root of its section for slicing.
+
+    An anchor inside a section (such as a <dfn>) resolves to the enclosing
+    <section>, or, in specs that don't wrap sections, to the nearest heading
+    before it.
+    """
     if target.name in _SECTIONING_TAGS or target.name in _HEADING_TAGS:
         return target
-    for ancestor in target.parents:
+    for ancestor in [target, *target.parents]:
         if not isinstance(ancestor, Tag):
             continue
+        if ancestor.name in ("main", "body"):
+            break
         if ancestor.name in _SECTIONING_TAGS:
             return ancestor
         first_child = next(
             (c for c in ancestor.children if isinstance(c, Tag)), None
         )
-        if first_child is not None and first_child.name in _HEADING_TAGS:
+        if (
+            first_child is not None
+            and first_child.name in _HEADING_TAGS
+            and not _wraps_only_a_heading(ancestor)
+        ):
             return ancestor
-    return target
+    heading = target.find_previous(_HEADING_TAGS)
+    return heading if isinstance(heading, Tag) else target
 
 
 def _slice_html_by_anchor(html: str, fragment: str) -> str | None:
     """Returns an HTML fragment containing just the section at `fragment`,
     or None if the anchor can't be found."""
     soup = BeautifulSoup(html, "lxml")
-    target = soup.find(id=fragment)
+    _name_headings(soup)
+    target = soup.find(id=fragment) or soup.find(id=unquote(fragment))
     if not isinstance(target, Tag):
         return None
 
@@ -522,10 +661,21 @@ def _slice_html_by_anchor(html: str, fragment: str) -> str | None:
 
     if root.name in _HEADING_TAGS:
         boundary_level = int(root.name[1])
+        if root.parent and _wraps_only_a_heading(root.parent):
+            root = root.parent
         collected = [str(root)]
         for sibling in root.next_siblings:
-            if isinstance(sibling, Tag) and sibling.name in _HEADING_TAGS:
-                if int(sibling.name[1]) <= boundary_level:
+            if isinstance(sibling, Tag):
+                heading = (
+                    sibling.find(_HEADING_TAGS)
+                    if _wraps_only_a_heading(sibling)
+                    else sibling
+                )
+                if (
+                    isinstance(heading, Tag)
+                    and heading.name in _HEADING_TAGS
+                    and int(heading.name[1]) <= boundary_level
+                ):
                     break
             collected.append(str(sibling))
         return "".join(collected)
@@ -533,23 +683,19 @@ def _slice_html_by_anchor(html: str, fragment: str) -> str | None:
     return str(root)
 
 
-def _section_to_markdown(section_html: str) -> str:
+def _section_to_markdown(section_html: str) -> SpecSection:
     """Converts a sliced HTML section to Markdown."""
     soup = BeautifulSoup(section_html, "lxml")
     for element in soup(
         ["nav", "script", "style", "footer", "head", "link", "meta", "noscript"]
     ):
         element.extract()
+    _separate_code_lines(soup)
     for a_tag in soup.find_all("a"):
         href = a_tag.get("href")
         if not isinstance(href, str) or not href.startswith("#"):
             a_tag.unwrap()
-    content = markdownify.markdownify(
-        str(soup),
-        heading_style="ATX",
-        strip=["img", "picture", "video", "audio", "iframe"],
-    )
-    return str(content).strip()
+    return _to_markdown(soup)
 
 
 def fetch_and_slice_spec(spec_url: str, warn: Any = None) -> str | None:
@@ -565,10 +711,16 @@ def fetch_and_slice_spec(spec_url: str, warn: Any = None) -> str | None:
         Markdown of the sliced section (or full document), or None if
         the fetch failed.
     """
+    section = fetch_spec_section(spec_url, warn)
+    return section.markdown if section else None
+
+
+def fetch_spec_section(spec_url: str, warn: Any = None) -> SpecSection | None:
+    """Like fetch_and_slice_spec, with the positions of the spec's anchors."""
     parsed = urlparse(spec_url)
     fragment = parsed.fragment
     if not fragment:
-        return fetch_and_extract_text(spec_url)
+        return fetch_page_section(spec_url)
 
     base_url = spec_url.split("#", 1)[0]
     raw_html = fetch_raw_html(base_url)
@@ -582,7 +734,7 @@ def fetch_and_slice_spec(spec_url: str, warn: Any = None) -> str | None:
                 f"Anchor #{fragment} not found in {base_url}; falling back "
                 "to the full document."
             )
-        return fetch_and_extract_text(base_url)
+        return fetch_page_section(base_url)
 
     return _section_to_markdown(section_html)
 
@@ -732,77 +884,24 @@ def validate_wpt_paths(
     return sorted(valid_paths), invalid_paths
 
 
-def find_feature_tests(target_directory: str, feature_id: str) -> list[str]:
-    """Scans a directory for test files relevant to a specific feature ID."""
+def find_feature_tests(
+    target_directory: str, feature_id: str, manifest_path: str | Path
+) -> list[str]:
+    """Returns the test files mapped to a feature in WPT's manifest."""
     base_dir = Path(target_directory).resolve()
     if not base_dir.is_dir():
         raise ValueError(f"The directory provided does not exist: {base_dir}")
 
-    relevant_files: set[str] = set()
-    target_metadata_file = "WEB_FEATURES.yml"
-
-    # rglob recursively finds all WEB_FEATURES.yml files in the repository
-    for yaml_path in base_dir.rglob(target_metadata_file):
-        try:
-            with open(yaml_path, encoding="utf-8") as f:
-                data = yaml.safe_load(f)
-            if not data or "features" not in data:
-                continue
-
-            feature_config = next(
-                (f for f in data["features"] if f.get("name") == feature_id),
-                None,
-            )
-
-            if feature_config:
-                patterns = feature_config.get("files", [])
-                # Pass the directory containing the YAML file
-                matched_files = _resolve_patterns(yaml_path.parent, patterns)
-                relevant_files.update(matched_files)
-
-        except yaml.YAMLError:
-            continue
-        except Exception as e:
-            logger.warning(f"Error processing {yaml_path}: {e}")
-
-    # Convert back to a sorted list of absolute string paths
-    return sorted(relevant_files)
-
-
-def _resolve_patterns(directory: Path, patterns: list[str]) -> set[str]:
-    """Helper to match file patterns recursively against files in directory."""
-    all_files = [
-        p
-        for p in directory.rglob("*")
-        if p.is_file() and p.suffix.lower() not in (".yml", ".yaml")
-    ]
-
-    selected_files: set[Path] = set()
-
-    for pattern in patterns:
-        is_negative = pattern.startswith("!")
-        clean_pattern = pattern[1:] if is_negative else pattern
-
-        matches = set()
-        for f in all_files:
-            rel_path = f.relative_to(directory)
-
-            # 1. Standard strict match
-            is_match = rel_path.match(clean_pattern)
-
-            # If pattern is `**/*.html`, it misses root files like `test.html`.
-            # We strip `**/` and check if `test.html` matches `*.html`.
-            if not is_match and clean_pattern.startswith("**/"):
-                is_match = rel_path.match(clean_pattern[3:])
-            if is_match:
-                matches.add(f)
-
-        if is_negative:
-            selected_files.difference_update(matches)
-        else:
-            selected_files.update(matches)
-
-    return {str(f) for f in selected_files}
+    paths, unmapped = feature_test_paths(manifest_path, base_dir, feature_id)
+    if unmapped:
+        shown = ", ".join(unmapped[:5])
+        more = f" (and {len(unmapped) - 5} more)" if len(unmapped) > 5 else ""
+        logger.warning(
+            f"{len(unmapped)} test URL(s) mapped to '{feature_id}' in the "
+            f"web-features manifest have no source file in {base_dir}: "
+            f"{shown}{more}"
+        )
+    return paths
 
 
 def extract_dependencies(content: str) -> list[str]:
