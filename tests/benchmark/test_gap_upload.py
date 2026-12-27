@@ -60,11 +60,10 @@ class FakeUploadBackend:
 
 def test_sha256_file_hashes_bytes(tmp_path: Path) -> None:
     path = tmp_path / "report.md"
-    path.write_text("aggregate report\n", encoding="utf-8")
+    content = b"aggregate report\n"
+    path.write_bytes(content)
 
-    assert (
-        sha256_file(path) == hashlib.sha256(b"aggregate report\n").hexdigest()
-    )
+    assert sha256_file(path) == hashlib.sha256(content).hexdigest()
 
 
 def test_sha256_tree_is_stable_and_excludes_summary(tmp_path: Path) -> None:

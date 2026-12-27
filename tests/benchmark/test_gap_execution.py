@@ -493,12 +493,15 @@ def test_gap_cli_args_pins_inputs_and_never_enables_generation() -> None:
             ),
         ],
     )
+    rep_dir = Path("/state/rep-0")
+    wpt_dir = Path("/wpt")
+    config = Path("/wpt-gen.yml")
     command = gap_runner.gap_cli_args(
         entry,
         WEB_FEATURES_PIN,
-        Path("/state/rep-0"),
-        Path("/wpt"),
-        config=Path("/wpt-gen.yml"),
+        rep_dir,
+        wpt_dir,
+        config=config,
         provider="gemini",
     )
 
@@ -507,10 +510,10 @@ def test_gap_cli_args_pins_inputs_and_never_enables_generation() -> None:
         "generate",
         CORPUS_FEATURE,
         "--wpt-dir",
-        "/wpt",
+        str(wpt_dir),
         "--suggestions-only",
         "--state-dir",
-        "/state/rep-0",
+        str(rep_dir),
         "--no-cache",
         "--yes-tokens",
         "-u",
@@ -519,7 +522,7 @@ def test_gap_cli_args_pins_inputs_and_never_enables_generation() -> None:
         "--web-features-ref",
         WEB_FEATURES_PIN,
         "--config",
-        "/wpt-gen.yml",
+        str(config),
         "--provider",
         "gemini",
     ]

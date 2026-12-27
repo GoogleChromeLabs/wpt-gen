@@ -98,8 +98,7 @@ def test_check_gap_canary_requires_unchanged_canary_field(
     errors = check_gap_canary(root)
 
     assert any(
-        "canary field must stay" in error
-        and "benchmarks/manifest.yaml" in error
+        "canary field must stay" in error and str(manifest) in error
         for error in errors
     )
 
@@ -123,9 +122,10 @@ def test_check_gap_canary_reports_missing_existing_guid_in_seed(
 
 
 def test_check_gap_canary_reports_missing_corpus(tmp_path: Path) -> None:
+    manifest = tmp_path / "benchmarks/manifest.yaml"
     errors = check_gap_canary(tmp_path)
 
-    assert any("benchmarks/manifest.yaml: missing file" in e for e in errors)
+    assert f"{manifest}: missing file" in errors
     assert any("no gap catalogs found" in e for e in errors)
     assert any("no seed files found" in e for e in errors)
 
