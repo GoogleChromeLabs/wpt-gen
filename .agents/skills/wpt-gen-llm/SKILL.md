@@ -11,7 +11,7 @@ This document outlines the best practices for LLM integrations, prompt pipeline 
 
 WPT-Gen supports Google Gemini, OpenAI, and Anthropic models via a unified abstraction.
 
-- **Google GenAI (`google-genai`):** Used primarily for deep context reasoning (e.g., `gemini-3.1-pro-preview`) and fast generation (`gemini-3-flash-preview`). API keys are read from `GEMINI_API_KEY`.
+- **Google GenAI (`google-genai`):** Used primarily for deep context reasoning (e.g., `gemini-4-neon`) and fast generation (`gemini-4-hydrogen`). API keys are read from `GEMINI_API_KEY`.
 - **OpenAI (`openai`):** Used as an alternative provider. API keys are read from `OPENAI_API_KEY`.
 - **Anthropic (`anthropic`):** Used as an alternative provider (Claude models). API keys are read from `ANTHROPIC_API_KEY`.
 
@@ -22,9 +22,9 @@ The agentic workflow uses different model categories based on the complexity of 
 - **Reasoning Models:** Used for complex analysis and extraction.
     - **Requirements Extraction**: Identifies normative requirements from spec text.
     - **Coverage Audit**: Performs deep gap analysis against existing tests.
+    - **Evaluation**: Performs self-correction and validation of generated code.
 - **Lightweight Models:** Used for rapid generation and iterative refinement.
     - **Test Generation**: Produces test code based on audit blueprints.
-    - **Evaluation**: Performs self-correction and validation of generated code.
 
 ## 3. Network Architecture (Context Extraction)
 

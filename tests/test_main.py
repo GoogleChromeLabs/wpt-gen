@@ -27,6 +27,7 @@ from typer.testing import CliRunner
 
 from wptgen.config import DEFAULT_CONFIG_PATH, Config
 from wptgen.main import app
+from wptgen.phases.mapping import MappingReport
 
 # The CliRunner simulates a user typing commands into the terminal
 runner = CliRunner()
@@ -65,6 +66,7 @@ def mock_load_config(mocker: MockerFixture, mock_config: Config) -> Any:
 def mock_engine_instance(mocker: MockerFixture) -> Any:
     """Mocks the WPTGenEngine class and returns its instance mock."""
     mock_engine_class = mocker.patch("wptgen.main.WPTGenEngine")
+    mock_engine_class.return_value.mapping_report = None
     return mock_engine_class.return_value
 
 
@@ -96,11 +98,13 @@ def default_load_config_kwargs() -> (
         "detailed_requirements_override": False,
         "include_mdn_docs_override": False,
         "draft_override": False,
+        "web_features_ref_override": None,
         "single_prompt_requirements_override": False,
         "use_lightweight_override": False,
         "use_reasoning_override": False,
         "tentative_override": False,
         "save_traces_override": False,
+        "rebuild_manifest_override": False,
         "audit_partition_size_override": None,
         "max_parallel_requests_override": None,
         "temperature_override": None,
@@ -196,6 +200,12 @@ def test_generate_success(
         ),
         ("--max-parallel-requests", "max_parallel_requests_override", 5, ["5"]),
         ("--draft", "draft_override", True, []),
+        (
+            "--web-features-ref",
+            "web_features_ref_override",
+            "abc123",
+            ["abc123"],
+        ),
         ("--brief-suggestions", "brief_suggestions", True, []),
     ],
 )
@@ -285,13 +295,42 @@ def test_generate_mutually_exclusive_requirements(
     assert msg in result.stdout
 
 
-def test_generate_wf_yml_update_validation() -> None:
-    """Test that --wf-yml-update without --output-dir exits with an error."""
-    result = runner.invoke(app, ["generate", "my-feature", "--wf-yml-update"])
-    assert result.exit_code == 1
-    assert (
-        "--output-dir is required when using --wf-yml-update" in result.stdout
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [([], True), (["--wf-yml-update"], True), (["--no-wf-yml-update"], False)],
+)
+def test_generate_wf_yml_update_flag(
+    args: list[str],
+    expected: bool,
+    mock_config: Config,
+    mock_load_config: Any,
+    mock_engine_instance: Any,
+) -> None:
+    """Mapping is on by default, needs no --output-dir, and can be turned off."""
+    result = runner.invoke(app, ["generate", "my-feature", *args])
+    assert result.exit_code == 0, result.stdout
+    assert mock_config.map_web_features is expected
+
+
+def test_generate_flags_mapping_problems_at_the_end(
+    mock_config: Config, mock_load_config: Any, mock_engine_instance: Any
+) -> None:
+    """Mapping problems are listed after a successful generation."""
+    mock_engine_instance.mapping_report = MappingReport(
+        feature_id="grid", problems=["t.html is not mapped to grid"]
     )
+    mock_engine_instance.mapping_report_path.return_value = Path("m.json")
+    result = runner.invoke(app, ["generate", "grid"])
+    assert result.exit_code == 0, result.stdout
+    assert "Workflow completed successfully" in result.stdout
+    assert "t.html is not mapped to grid" in result.stdout
+    assert "wpt-gen generate grid --resume" in result.stdout
+
+
+def test_audit_has_no_wf_yml_update_flag() -> None:
+    """Audit never generates tests, so it has nothing to map."""
+    result = runner.invoke(app, ["audit", "my-feature", "--wf-yml-update"])
+    assert result.exit_code != 0
 
 
 def test_doctor_command_success(
@@ -316,11 +355,14 @@ def test_doctor_command_success(
 def test_doctor_command_with_configured_commands(
     mocker: MockerFixture, mock_config: Config, mock_load_config: Any
 ) -> None:
-    """With both commands configured, their programs are checked, not ./wpt."""
+    """Configured commands, WPT's tools and their Python are checked."""
     mock_config.test_command = ["vpython3", "run_wpt_tests.py", "{log_path}"]
     mock_config.lint_command = ["vpython3", "wpt", "lint", "{abs_test_path}"]
+    mock_config.wpt_tools_path = "/chromium/src/third_party/wpt_tools/src"
+    mock_config.python_command = ["vpython3"]
     mocker.patch("pathlib.Path.is_dir", return_value=True)
     mocker.patch("pathlib.Path.exists", return_value=False)
+    is_file = mocker.patch("pathlib.Path.is_file", return_value=True)
     mocker.patch(
         "wptgen.main.subprocess.run",
         return_value=MagicMock(returncode=0, stdout="true\n"),
@@ -332,12 +374,35 @@ def test_doctor_command_with_configured_commands(
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "test_command program found: vpython3" in result.stdout
+    assert "WPT tools found" in result.stdout
+    assert "python_command program found: vpython3" in result.stdout
     assert "./wpt" not in result.stdout
+
+    is_file.return_value = False
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "WPT tools not found" in result.stdout
 
     which.return_value = None
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
     assert "lint_command program not found: vpython3" in result.stdout
+    assert "python_command program not found: vpython3" in result.stdout
+
+    # The web-features manifest still needs ./wpt without wpt_tools_path.
+    which.return_value = "/bin/vpython3"
+    is_file.return_value = True
+    mock_config.wpt_tools_path = None
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "WPT executable (./wpt) is missing" in result.stdout
+
+    # So does the default test command, if it isn't configured.
+    mock_config.wpt_tools_path = "/chromium/src/third_party/wpt_tools/src"
+    mock_config.test_command = None
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "WPT executable (./wpt) is missing" in result.stdout
 
 
 def test_doctor_command_failure(
@@ -493,16 +558,15 @@ def test_init_command_global(
     assert "providers" in config_data
     assert "gemini" in config_data["providers"]
     assert (
-        config_data["providers"]["gemini"]["default_model"]
-        == "gemini-3.7-flash"
+        config_data["providers"]["gemini"]["default_model"] == "gemini-4-neon"
     )
     assert (
         config_data["providers"]["gemini"]["categories"]["lightweight"]
-        == "gemini-3.7-flash"
+        == "gemini-4-hydrogen"
     )
     assert (
         config_data["providers"]["gemini"]["categories"]["reasoning"]
-        == "gemini-3.7-flash"
+        == "gemini-4-neon"
     )
 
 
@@ -785,6 +849,8 @@ def test_generate_single_success(
 
     mock_run_single.assert_called_once()
     kwargs = mock_run_single.call_args.kwargs
+    # Its tests aren't mapped, so the generator isn't told they will be.
+    assert kwargs["config"].map_web_features is False
     assert kwargs["feature_id"] == "popover"
     assert kwargs["spec_urls"] == ["https://example.com/spec"]
     assert kwargs["description"] == "This is a custom test"
@@ -849,6 +915,9 @@ def test_generate_single_with_fetched_specs(
 
     assert result.exit_code == 0
 
+    mock_fetch_yaml.assert_called_once_with(
+        "popover", ref=mock_config.web_features_ref
+    )
     mock_run_single.assert_called_once()
     kwargs = mock_run_single.call_args.kwargs
     assert kwargs["feature_id"] == "popover"

@@ -38,6 +38,19 @@
 #                   set `auto` on the release tier (8 reps).
 #   _WPT_PIN        wpt commit to check out; keep in sync with
 #                   benchmarks/manifest.yaml:wpt_upstream_commit
+#
+# The gap benchmark (benchmarks/gap/README.md) is off by default. Turn it on by
+# selecting a feature set:
+#   gcloud builds submit --config cloudbuild.yaml \
+#     --substitutions=_GAP_SELECT="--feature-set dev"
+# It runs after the evaluator, on its own checkout at the commit pinned in
+# benchmarks/gap/manifest.yaml. The build fails if either benchmark fails.
+#   _GAP_SELECT          feature set, such as `--feature-set dev`; blank = off
+#   _GAP_REPEATS         repeats per feature
+#   _GAP_JOBS            concurrent audits
+#   _GAP_MIN_RECALL      gap-recall gate; blank = report only
+#   _GAP_MAX_MECHANICAL  mechanical failures allowed
+#   _ARTIFACT_BUCKET     private bucket for the full run bundle; blank = no upload
 substitutions:
   _PROVIDER: ''
   _JOBS: '16'
@@ -47,6 +60,12 @@ substitutions:
   _MIN_STABILITY: 'auto'
   _WPT_PIN: 'f5a7deaba2bffac7a534dfafaa3baf14b9a253cf'
   _PR_NUMBER: ''
+  _GAP_SELECT: ''
+  _GAP_REPEATS: '3'
+  _GAP_JOBS: '4'
+  _GAP_MIN_RECALL: ''
+  _GAP_MAX_MECHANICAL: '0'
+  _ARTIFACT_BUCKET: ''
 
 steps:
   - id: clone-wpt
@@ -133,7 +152,108 @@ steps:
           fi
         fi
 
-        exit "$${bench_status}"
+        # check-benchmark-status fails the build, after the gap benchmark.
+        echo "$${bench_status}" > /workspace/evaluator-status
+
+  - id: run-gap-benchmark
+    name: python:3.13-slim
+    entrypoint: bash
+    env:
+      - 'GOOGLE_GENAI_USE_VERTEXAI=true'
+      - 'GOOGLE_CLOUD_PROJECT=$PROJECT_ID'
+      - 'GOOGLE_CLOUD_LOCATION=global'
+      - 'COMMIT_SHA=$COMMIT_SHA'
+      - 'BUILD_ID=$BUILD_ID'
+      - 'PR_NUMBER=$_PR_NUMBER'
+      - 'HEAD_BRANCH=$_HEAD_BRANCH'
+      - 'BRANCH_NAME=$BRANCH_NAME'
+      - 'REPO_NAME=$REPO_FULL_NAME'
+    secretEnv: ['GH_TOKEN']
+    args:
+      - -c
+      - |
+        set -uo pipefail
+        if [ -z "${_GAP_SELECT}" ]; then
+          echo "Skipping the gap benchmark: _GAP_SELECT is blank"
+          echo 0 > /workspace/gap-status
+          exit 0
+        fi
+        apt-get update && apt-get install -y --no-install-recommends git gh
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+
+        gap_pin=$$(sed -n 's/^wpt_upstream_commit: *//p' benchmarks/gap/manifest.yaml)
+        git -C /workspace/wpt worktree add --detach /workspace/wpt-gap "$${gap_pin}"
+
+        # Run benchmark and capture exit code so the report is always output
+        recall_arg=""
+        if [ -n "${_GAP_MIN_RECALL}" ]; then
+          recall_arg="--min-gap-recall ${_GAP_MIN_RECALL}"
+        fi
+        provider_arg=""
+        if [ -n "${_PROVIDER}" ]; then
+          provider_arg="--provider ${_PROVIDER}"
+        fi
+        bucket_arg=""
+        if [ -n "${_ARTIFACT_BUCKET}" ]; then
+          bucket_arg="--report-bucket ${_ARTIFACT_BUCKET}"
+        fi
+
+        python scripts/benchmark/gap_runner.py \
+          --manifest benchmarks/gap/manifest.yaml \
+          --catalog-dir benchmarks/gap/catalogs \
+          --wpt-dir /workspace/wpt-gap \
+          --out bench-runs/gap \
+          --jobs "${_GAP_JOBS}" \
+          --repeats "${_GAP_REPEATS}" \
+          --max-mechanical-issues "${_GAP_MAX_MECHANICAL}" \
+          ${_GAP_SELECT} \
+          $${provider_arg} \
+          $${recall_arg} \
+          $${bucket_arg}
+        gap_status=$$?
+
+        # report.md has counts only, so it can be posted. The run directories
+        # name catalog behaviors and stay out of the PR.
+        gap_report=bench-runs/gap/report.md
+        if [ -f "$${gap_report}" ]; then
+          echo "================= GAP BENCHMARK REPORT ================="
+          cat "$${gap_report}"
+          echo "========================================================"
+
+          pr_target="$${PR_NUMBER:-$${HEAD_BRANCH:-$${BRANCH_NAME}}}"
+          if [ -n "$${pr_target}" ] && [ "$${pr_target}" != "main" ] && [ -n "$${GH_TOKEN:-}" ]; then
+            # Resolve PR number if a branch name was passed from a fork
+            if ! [[ "$${pr_target}" =~ ^[0-9]+$$ ]]; then
+              resolved_pr=$$(gh pr list --repo "$${REPO_NAME:-GoogleChromeLabs/wpt-gen}" --head "$${pr_target}" --json number -q '.[0].number' 2>/dev/null || true)
+              if [ -n "$${resolved_pr}" ]; then
+                pr_target="$${resolved_pr}"
+              fi
+            fi
+            echo "Posting gap benchmark report to PR ($${pr_target})..."
+            gh pr comment "$${pr_target}" \
+              --repo "$${REPO_NAME:-GoogleChromeLabs/wpt-gen}" \
+              --body-file "$${gap_report}" || true
+          fi
+        fi
+
+        echo "$${gap_status}" > /workspace/gap-status
+
+  - id: check-benchmark-status
+    name: python:3.13-slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        status=0
+        for name in evaluator gap; do
+          code=$$(cat "/workspace/$${name}-status" 2>/dev/null || echo missing)
+          if [ "$${code}" != 0 ]; then
+            echo "$${name} benchmark failed (exit $${code})" >&2
+            status=1
+          fi
+        done
+        exit "$${status}"
 
 # Agent calls are slow; cap the build rather than let it hang. The release tier
 # (~240 runs) can approach this; drop it for the smaller regression tier.
