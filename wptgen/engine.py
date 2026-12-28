@@ -28,13 +28,26 @@ from wptgen.phases.coverage_audit import (
     provide_coverage_report,
     run_coverage_audit,
 )
+from wptgen.phases.mapping import (
+    REPORT_FILENAME,
+    MappingReport,
+    run_web_features_mapping,
+)
 from wptgen.phases.generation import run_test_generation
+from wptgen.phases.related_tests import run_related_test_discovery
 from wptgen.phases.requirements_extraction import (
     run_requirements_extraction,
     run_requirements_extraction_categorized,
     run_requirements_extraction_iterative,
 )
+from wptgen.phases.suggestions import (
+    audit_rows,
+    build_test_suggestions,
+    record_audit_verdicts,
+    structured_requirements,
+)
 from wptgen.ui import UIProvider
+from wptgen.utils import parse_suggestions
 
 __all__ = [
     "WPTGenEngine",
@@ -46,6 +59,19 @@ __all__ = [
     "provide_coverage_report",
     "run_test_generation",
 ]
+
+
+# What the phases after context assembly save, kept when a resumed run has to
+# gather its context again. The related tests are searched for again.
+_LATER_PHASE_FIELDS = (
+    "requirements_xml",
+    "requirements",
+    "description_conflicts",
+    "audit_response",
+    "test_suggestions",
+    "generated_tests",
+    "feature_mappings",
+)
 
 
 class WPTGenEngine:
@@ -67,6 +93,8 @@ class WPTGenEngine:
         ), "cache_path must be set in configuration"
         self.cache_dir = Path(self.config.cache_path)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        # The last run's Phase 5 report, if it ran.
+        self.mapping_report: MappingReport | None = None
 
     def run_workflow(
         self, feature_id: str, disable_directory_inference: bool = False
@@ -131,9 +159,12 @@ class WPTGenEngine:
         if req_file.exists():
             try:
                 with open(req_file, encoding="utf-8") as f:
-                    context.requirements_xml = json.load(f).get(
-                        "requirements_xml"
-                    )
+                    req_data = json.load(f)
+                context.requirements_xml = req_data.get("requirements_xml")
+                context.requirements = req_data.get("requirements") or []
+                context.description_conflicts = (
+                    req_data.get("description_conflicts") or []
+                )
             except Exception:
                 pass
 
@@ -141,7 +172,9 @@ class WPTGenEngine:
         if audit_file.exists():
             try:
                 with open(audit_file, encoding="utf-8") as f:
-                    context.audit_response = json.load(f).get("audit_response")
+                    audit_data = json.load(f)
+                context.audit_response = audit_data.get("audit_response")
+                context.test_suggestions = audit_data.get("suggestions") or []
             except Exception:
                 pass
 
@@ -163,6 +196,11 @@ class WPTGenEngine:
                         )
                         for item in tests_data
                     ]
+                    context.feature_mappings = {
+                        item["path"]: item["feature_mapping"]
+                        for item in tests_data
+                        if item.get("feature_mapping")
+                    }
             except Exception:
                 pass
         else:
@@ -185,38 +223,109 @@ class WPTGenEngine:
 
         return context
 
-    def _save_phase_artifacts(
-        self, context: WorkflowContext, phase: WorkflowPhase
-    ) -> None:
-        """Explicitly serializes structured output of major phases to disk."""
+    def mapping_report_path(self) -> Path:
+        """Where Phase 5 writes its report."""
+        return self._state_dir() / REPORT_FILENAME
+
+    def _state_dir(self) -> Path:
         state_dir = (
             Path(self.config.state_dir)
             if self.config.state_dir
             else self.cache_dir
         )
         state_dir.mkdir(parents=True, exist_ok=True)
+        return state_dir
+
+    def _save_wpt_checkout(self, context: WorkflowContext) -> None:
+        """Records the WPT checkout and manifest the run used."""
+        if not context.web_features_manifest:
+            return
+        checkout_file = self._state_dir() / "wpt_checkout.json"
+        with open(checkout_file, "w", encoding="utf-8") as f:
+            json.dump(context.web_features_manifest.to_dict(), f, indent=2)
+
+    def _save_web_features_ref(self) -> None:
+        """Records the web-features git ref the run read feature data from."""
+        ref_file = self._state_dir() / "web_features_ref.json"
+        with open(ref_file, "w", encoding="utf-8") as f:
+            json.dump({"ref": self.config.web_features_ref}, f, indent=2)
+
+    def _build_test_suggestions(self, context: WorkflowContext) -> None:
+        """Records the audit's verdicts on the requirements, and builds one
+        suggestion per uncovered requirement from them."""
+        wpt_root = (
+            Path(self.config.wpt_path).resolve()
+            if self.config.wpt_path
+            else None
+        )
+        if not context.requirements:
+            context.requirements = structured_requirements(context)
+        record_audit_verdicts(context, wpt_root)
+        context.test_suggestions = build_test_suggestions(context)
+        written = len(parse_suggestions(context.audit_response or ""))
+        if written != len(context.test_suggestions):
+            self.ui.warning(
+                f"The audit wrote {written} test suggestion(s) for "
+                f"{len(context.test_suggestions)} uncovered requirement(s); "
+                "wpt-gen suggests one test per uncovered requirement."
+            )
+
+    def _save_requirements(self, context: WorkflowContext) -> None:
+        req_file = self._state_dir() / "requirements.json"
+        with open(req_file, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "requirements_xml": context.requirements_xml,
+                    "requirements": context.requirements,
+                    "description_conflicts": context.description_conflicts,
+                },
+                f,
+                indent=2,
+            )
+
+    def _save_phase_artifacts(
+        self, context: WorkflowContext, phase: WorkflowPhase
+    ) -> None:
+        """Explicitly serializes structured output of major phases to disk."""
+        state_dir = self._state_dir()
 
         if (
             phase == WorkflowPhase.REQUIREMENTS_EXTRACTION
             and context.requirements_xml
         ):
-            req_file = state_dir / "requirements.json"
-            with open(req_file, "w", encoding="utf-8") as f:
-                json.dump(
-                    {"requirements_xml": context.requirements_xml}, f, indent=2
-                )
+            self._save_requirements(context)
+
+        elif (
+            phase == WorkflowPhase.RELATED_TESTS and context.related_test_search
+        ):
+            with open(
+                state_dir / "related_tests.json", "w", encoding="utf-8"
+            ) as f:
+                json.dump(context.related_test_search, f, indent=2)
 
         elif phase == WorkflowPhase.COVERAGE_AUDIT and context.audit_response:
+            # The audit adds each requirement's verdict.
+            self._save_requirements(context)
             audit_file = state_dir / "test_suggestions.json"
             with open(audit_file, "w", encoding="utf-8") as f:
                 json.dump(
-                    {"audit_response": context.audit_response}, f, indent=2
+                    {
+                        "audit_response": context.audit_response,
+                        "suggestions": context.test_suggestions,
+                    },
+                    f,
+                    indent=2,
                 )
 
         elif phase == WorkflowPhase.GENERATION and context.generated_tests:
             tests_json = state_dir / "generated_tests.json"
             tests_data = [
-                {"path": str(p), "content": c, "suggestion": s}
+                {
+                    "path": str(p),
+                    "content": c,
+                    "suggestion": s,
+                    "feature_mapping": context.feature_mappings.get(str(p)),
+                }
                 for p, c, s in context.generated_tests
             ]
             with open(tests_json, "w", encoding="utf-8") as f:
@@ -244,6 +353,7 @@ class WPTGenEngine:
 
         phases_order = [
             WorkflowPhase.REQUIREMENTS_EXTRACTION,
+            WorkflowPhase.RELATED_TESTS,
             WorkflowPhase.COVERAGE_AUDIT,
             WorkflowPhase.GENERATION,
         ]
@@ -255,17 +365,32 @@ class WPTGenEngine:
                 return target_idx >= resume_idx
             return not has_data
 
-        # Phase 1: Context Assembly
-        if should_run(None, bool(context.wpt_context)):
-            context = await run_context_assembly(
+        # Phase 1: Context Assembly. A resumed run whose saved state has no
+        # Phase 1 output (a finished run deletes it) gathers it again, keeping
+        # what the later phases saved. It makes no LLM calls.
+        if should_run(None, bool(context.wpt_context)) or not context.metadata:
+            assembled = await run_context_assembly(
                 feature_id, self.config, self.ui
             )
-            if not context:
+            if not assembled:
                 raise WorkflowError("Phase 1: Context Assembly failed.")
+            if self.config.resume_from or self.config.resume:
+                for name in _LATER_PHASE_FIELDS:
+                    setattr(assembled, name, getattr(context, name))
+            context = assembled
 
             self._save_resume_state(context)
+            self._save_wpt_checkout(context)
+            self._save_web_features_ref()
 
-        if not self.config.output_dir and not disable_directory_inference:
+        # Runs that stop at the suggestions write no tests, so they need no
+        # directory.
+        if (
+            not self.config.output_dir
+            and not disable_directory_inference
+            and not self.config.suggestions_only
+            and not self.config.brief_suggestions
+        ):
             from wptgen.utils import determine_output_directory
 
             try:
@@ -313,10 +438,35 @@ class WPTGenEngine:
             if not requirements_xml:
                 raise WorkflowError("Phase 2: Requirements Extraction failed.")
             context.requirements_xml = requirements_xml
+            context.requirements = structured_requirements(context)
             self._save_resume_state(context)
             self._save_phase_artifacts(
                 context, WorkflowPhase.REQUIREMENTS_EXTRACTION
             )
+        elif context.requirements_xml and not context.requirements:
+            context.requirements = structured_requirements(context)
+
+        # Tests of the feature that aren't mapped to it, for the audit. An
+        # audit without the option doesn't read those of an earlier run.
+        audit_due = should_run(
+            WorkflowPhase.COVERAGE_AUDIT, bool(context.audit_response)
+        )
+        if audit_due and not self.config.find_related_tests:
+            context.related_test_search = {}
+            if context.wpt_context:
+                context.wpt_context.drop_related_tests()
+        elif self.config.find_related_tests and (
+            should_run(
+                WorkflowPhase.RELATED_TESTS, bool(context.related_test_search)
+            )
+            or (audit_due and not context.related_test_search)
+        ):
+            context.related_test_search = await run_related_test_discovery(
+                context, self.config, self.llm, self.ui, self.jinja_env
+            )
+            context.audit_response = None
+            self._save_resume_state(context)
+            self._save_phase_artifacts(context, WorkflowPhase.RELATED_TESTS)
 
         # Phase 3: Coverage Audit
         if should_run(
@@ -328,38 +478,32 @@ class WPTGenEngine:
             if not audit_response:
                 raise WorkflowError("Phase 3: Coverage Audit failed.")
             context.audit_response = audit_response
+            self._build_test_suggestions(context)
             self._save_resume_state(context)
             self._save_phase_artifacts(context, WorkflowPhase.COVERAGE_AUDIT)
+        elif context.audit_response and not any(
+            "status" in requirement for requirement in context.requirements
+        ):
+            self._build_test_suggestions(context)
 
         if self.config.library_mode:
             from wptgen.phases.report_render import (
                 MarkdownReportRenderer,
-                parse_audit_worksheet,
-                parse_test_suggestions,
-            )
-            from wptgen.utils import extract_xml_tag
-
-            renderer = MarkdownReportRenderer()
-            audit_worksheet = extract_xml_tag(
-                context.audit_response or "", "audit_worksheet"
-            )
-            test_suggestions_block = extract_xml_tag(
-                context.audit_response or "", "test_suggestions"
+                SuggestionData,
             )
 
-            if audit_worksheet and test_suggestions_block:
-                audit_rows = parse_audit_worksheet(audit_worksheet)
-                suggestions = parse_test_suggestions(test_suggestions_block)
-
-                markdown_report = renderer.render(audit_rows, suggestions)
-                context.markdown_report = markdown_report
-
+            rows = audit_rows(context)
+            if rows:
+                context.markdown_report = MarkdownReportRenderer().render(
+                    rows,
+                    [
+                        SuggestionData(description=suggestion["description"])
+                        for suggestion in context.test_suggestions
+                    ],
+                )
                 self.ui.success("Generated Markdown report in context.")
             else:
-                self.ui.warning(
-                    "Failed to extract audit worksheet or suggestions for "
-                    "report."
-                )
+                self.ui.warning("Failed to find audit verdicts for report.")
 
         # Skip Phase 4 if the user only wants the coverage audit report.
         if self.config.suggestions_only or self.config.brief_suggestions:
@@ -386,8 +530,24 @@ class WPTGenEngine:
             context.generated_tests = generated_tests
             self._save_resume_state(context)
             self._save_phase_artifacts(context, WorkflowPhase.GENERATION)
+            # Generation resolves the manifest itself if Phase 1 was skipped.
+            self._save_wpt_checkout(context)
         elif context.generated_tests:
             self.ui.success("Skipping Phase 4: Tests already generated.")
+
+        # Phase 5: Map generated tests to the feature in WEB_FEATURES.yml.
+        # Runs on resumed runs too; mapping an already mapped test is a no-op.
+        if (
+            context.generated_tests
+            and self.config.map_web_features
+            and not self.config.chromestatus
+        ):
+            self.mapping_report = run_web_features_mapping(
+                context, self.config, self.ui, self._state_dir()
+            )
+            if self.mapping_report.problems:
+                # Kept so --resume retries the mapping alone.
+                return context
 
         # Final cleanup of resume file on success
         self._get_resume_file_path(feature_id).unlink(missing_ok=True)

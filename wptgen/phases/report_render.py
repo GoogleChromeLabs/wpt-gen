@@ -20,7 +20,7 @@ from typing import Any
 from bs4 import BeautifulSoup
 from jinja2 import Environment, PackageLoader, select_autoescape
 
-from wptgen.models import REQUIREMENT_CATEGORIES
+from wptgen.models import CSS_REQUIREMENT_CATEGORIES, REQUIREMENT_CATEGORIES
 
 
 @dataclass
@@ -53,20 +53,34 @@ def parse_audit_worksheet(worksheet_text: str) -> list[RequirementAudit]:
     [Category Name]
     R1: Requirement text -> [COVERED by file.html]
     R2: Requirement text -> [UNCOVERED]
+
+    A row can also be a list item, have a bold id, span lines, or have a note
+    after its status.
     """
     results = []
     current_category = "Uncategorized"
 
     # Regex to match lines like "R1: text -> [COVERED by file.html]"
+    row_start = r"^(?:[-*]\s+)?\**(R\d+)\**:\**\s*"
+    row_start_re = re.compile(row_start)
     row_re = re.compile(
-        r"^(R\d+):\s*(.*?)\s*->\s*\[(COVERED|UNCOVERED)(?:\s*by\s*(.*))?\]$"
+        row_start + r"(.*?)\s*->\s*\[(COVERED|UNCOVERED)(?:\s*by\s*([^\]]*))?\]"
     )
 
-    for line in worksheet_text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    lines: list[str] = []
+    for line in filter(None, map(str.strip, worksheet_text.splitlines())):
+        # A row without a status yet continues on the next line.
+        if (
+            lines
+            and row_start_re.match(lines[-1])
+            and not row_re.match(lines[-1])
+            and not row_start_re.match(line)
+        ):
+            lines[-1] += f" {line}"
+        else:
+            lines.append(line)
 
+    for line in lines:
         # Check if it's a category header
         if line.startswith("[") and line.endswith("]") and "->" not in line:
             current_category = line[1:-1].strip()
@@ -182,12 +196,18 @@ class MarkdownReportRenderer:
     ) -> dict[str, Any]:
         """Groups and maps data into the structure expected by the template."""
 
+        css_names = {name for name, _ in CSS_REQUIREMENT_CATEGORIES}
+        known = (
+            CSS_REQUIREMENT_CATEGORIES
+            if any(row.category in css_names for row in audit_rows)
+            else REQUIREMENT_CATEGORIES
+        )
         categories: dict[str, dict[str, Any]] = {
             cat_name: {
                 "status": "No test suggestions applicable",
                 "records": [],
             }
-            for cat_name, _ in REQUIREMENT_CATEGORIES
+            for cat_name, _ in known
         }
 
         for row in audit_rows:

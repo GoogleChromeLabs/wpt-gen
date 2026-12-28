@@ -1,0 +1,9 @@
+Decide which candidates test the requirements of the web feature `{{ feature_id }}`.
+
+{{ requirements_xml }}
+{%- for candidate in candidates %}
+
+<candidate path="{{ candidate.path }}">
+{{ candidate.excerpt }}
+</candidate>
+{%- endfor %}

@@ -27,11 +27,15 @@ from google.adk.tools.skill_toolset import SkillToolset
 from google.genai import types
 from jinja2 import Environment
 
-from wptgen.agents.provider import create_adk_model, setup_adk_environment
+from wptgen.agents.provider import (
+    create_adk_model,
+    qualify_adk_model,
+    setup_adk_environment,
+)
 from wptgen.agents.streaming import ADKStreamManager, StreamConfig
 from wptgen.agents.tools import _validate_safe_path, create_agent_tools
 from wptgen.config import SKILLS_DIR, Config
-from wptgen.models import TestType, WorkflowContext
+from wptgen.models import TestType, WorkflowContext, WorkflowPhase
 from wptgen.ui import UIProvider
 
 
@@ -58,15 +62,12 @@ async def generate_test_with_adk(
     Returns:
         A list of tuples containing (file_path, file_content, suggestion_xml).
     """
-    model_string = setup_adk_environment(config)
-    if config.provider.lower() == "anthropic" and not model_string.startswith(
-        "anthropic/"
-    ):
-        model_string = f"anthropic/{model_string}"
-    elif config.provider.lower() == "openai" and not model_string.startswith(
-        "openai/"
-    ):
-        model_string = f"openai/{model_string}"
+    model_string = qualify_adk_model(
+        config,
+        setup_adk_environment(
+            config, config.get_model_for_phase(WorkflowPhase.GENERATION)
+        ),
+    )
     if not config.wpt_path:
         raise ValueError("WPT path is required to generate tests.")
     wpt_root = Path(config.wpt_path).resolve()
@@ -74,16 +75,36 @@ async def generate_test_with_adk(
     # We need to extract the paths from the agent's final tool call.
     generated_paths: list[str] = []
 
-    def report_generation_complete(file_paths: list[str]) -> dict[str, Any]:
+    def report_generation_complete(
+        file_paths: list[str],
+        feature_mappings: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """Tool to call ONLY when all test files are written to disk.
 
         Args:
             file_paths: A list of the absolute or relative file paths generated.
+            feature_mappings: For each test file (not references or helpers),
+                an object with `path`, `feature_ids` (the web feature IDs the
+                test covers, normally just the target feature) and `reason`
+                (why, if more than one).
 
         Returns:
             A dictionary confirming completion.
         """
         generated_paths.extend(file_paths)
+        for mapping in feature_mappings or []:
+            path = mapping.get("path")
+            ids = mapping.get("feature_ids")
+            if not isinstance(path, str) or not isinstance(ids, list):
+                continue
+            try:
+                key = str(_validate_safe_path(Path(path), wpt_root))
+            except ValueError:
+                continue
+            context.feature_mappings[key] = {
+                "feature_ids": [str(i) for i in ids],
+                "reason": str(mapping.get("reason") or ""),
+            }
         return {"status": "success", "message": "Generation recorded."}
 
     tools: list[Any] = list(
@@ -95,6 +116,11 @@ async def generate_test_with_adk(
             include_run_tool=not config.skip_run,
             omit_search_feature_tests=(context.feature_id is None),
             commands=config.commands,
+            web_features_manifest_path=(
+                context.web_features_manifest.path
+                if context.web_features_manifest
+                else None
+            ),
         )
     )
     tools.append(FunctionTool(func=report_generation_complete))
@@ -109,7 +135,12 @@ async def generate_test_with_adk(
             )
             template = jinja_env.from_string(wpt_generator_skill.instructions)
             wpt_generator_skill.instructions = template.render(
-                has_feature_id=has_feature_id
+                has_feature_id=has_feature_id,
+                maps_web_features=(
+                    has_feature_id
+                    and config.map_web_features
+                    and not config.chromestatus
+                ),
             )
 
             skill_toolset = SkillToolset(skills=[wpt_generator_skill])
