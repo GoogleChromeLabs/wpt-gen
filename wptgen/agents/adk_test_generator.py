@@ -37,6 +37,11 @@ from wptgen.agents.tools import _validate_safe_path, create_agent_tools
 from wptgen.config import SKILLS_DIR, Config
 from wptgen.models import TestType, WorkflowContext, WorkflowPhase
 from wptgen.ui import UIProvider
+from wptgen.utils import directory_listing, extract_xml_tag
+
+# Specs longer than this (sliced sections rarely are) are left for the agent
+# to fetch, rather than sent with every model call.
+MAX_PROMPT_SPEC_CHARS = 60_000
 
 
 async def generate_test_with_adk(
@@ -198,25 +203,35 @@ async def generate_test_with_adk(
         agent=agent, app_name="wpt-gen", session_service=session_service
     )
 
-    feature_name = context.metadata.name if context.metadata else "Unknown"
-    feature_description = (
-        context.metadata.description if context.metadata else "Unknown"
-    )
-
     # Configure output directory context
+    output_dir: Path | None
     if config.output_dir:
         output_dir = Path(config.output_dir).resolve()
+    elif "<test_plan_entry>" in suggestion_xml:
+        # The plan says where the test goes.
+        output_dir = None
     else:
         output_dir = wpt_root
 
+    # What every agent would otherwise look up, before the suggestion so that
+    # the agents of a run share a cached prompt prefix.
+    spec_contents = context.spec_contents or {}
+    if sum(map(len, spec_contents.values())) > MAX_PROMPT_SPEC_CHARS:
+        spec_contents = {}
+    target_directory = extract_xml_tag(suggestion_xml, "target_directory")
+    style_guide = skill_dir / "references" / "wpt_style_guide.md"
     prompt_template = jinja_env.get_template("adk_test_generator.jinja")
     prompt = prompt_template.render(
         output_dir=output_dir,
-        root_name=root_name,
         suggestion_xml=suggestion_xml,
-        feature_name=feature_name,
-        feature_description=feature_description,
-        spec_contents=context.spec_contents,
+        spec_contents=spec_contents,
+        target_directory=target_directory,
+        directory_listing=directory_listing(wpt_root, target_directory),
+        wpt_style_guide=(
+            style_guide.read_text(encoding="utf-8")
+            if style_guide.is_file()
+            else None
+        ),
     )
     content = types.Content(role="user", parts=[types.Part(text=prompt)])
 

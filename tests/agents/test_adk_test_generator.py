@@ -23,8 +23,15 @@ import pytest
 
 pytest.importorskip("google.adk")
 
-from wptgen.agents.adk_test_generator import generate_test_with_adk
-from wptgen.config import Config
+from google.adk.events import Event
+from google.genai import types
+from jinja2 import Environment, FileSystemLoader
+
+from wptgen.agents.adk_test_generator import (
+    MAX_PROMPT_SPEC_CHARS,
+    generate_test_with_adk,
+)
+from wptgen.config import TEMPLATE_DIR, Config
 from wptgen.models import TestType as WPTTestType
 from wptgen.models import WorkflowContext
 
@@ -158,6 +165,10 @@ async def test_generate_test_with_adk(
             "reason": "needs other to observe it",
         }
     }
+    prompt_kwargs = mock_jinja_env.get_template(
+        "adk_test_generator.jinja"
+    ).render.call_args.kwargs
+    assert prompt_kwargs["spec_contents"] == {"spec1": "fake spec"}
     msg = (
         "wpt-generator skill directory not found. Agent will generate tests "
         "without skill guidance."
@@ -439,3 +450,53 @@ async def test_generate_test_with_openai_provider(
     # Assert that the 'openai/' prefix was added to the model string
     agent = mock_runner_cls.call_args.kwargs["agent"]
     assert agent.model == "openai/gpt-4o"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spec_length", [100, MAX_PROMPT_SPEC_CHARS + 1])
+async def test_prompt_carries_what_agents_look_up(
+    tmp_path: Path, mocker: MagicMock, spec_length: int
+) -> None:
+    """The prompt has the style guide, the target directory's files and the
+    spec, unless it's too long, and no output directory of its own."""
+    (tmp_path / "api").mkdir()
+    (tmp_path / "api" / "existing.html").touch()
+    runner = mocker.patch(
+        "wptgen.agents.adk_test_generator.Runner"
+    ).return_value
+    runner.close = mocker.AsyncMock()
+    prompts: list[str] = []
+
+    async def mock_run_async(new_message: types.Content, **_: Any) -> Any:
+        prompts.extend(part.text or "" for part in new_message.parts or [])
+        yield Event(author="agent")
+
+    runner.run_async = mock_run_async
+    mocker.patch(
+        "wptgen.agents.adk_test_generator.setup_adk_environment",
+        return_value="gemini-mock",
+    )
+
+    await generate_test_with_adk(
+        suggestion_xml="<test_plan_entry><target_directory>api"
+        "</target_directory></test_plan_entry>",
+        root_name="feat-1",
+        test_type_enum=WPTTestType.JAVASCRIPT,
+        context=WorkflowContext(spec_contents={"u": "s" * spec_length}),
+        config=Config(
+            provider="gemini",
+            default_model="gemini-mock",
+            api_key="fake",
+            wpt_path=str(tmp_path),
+            categories={},
+            phase_model_mapping={},
+        ),
+        jinja_env=Environment(loader=FileSystemLoader(TEMPLATE_DIR)),
+        ui=MagicMock(),
+    )
+
+    [prompt] = prompts
+    assert "</wpt_style_guide>" in prompt
+    assert '<directory_listing path="api">\nexisting.html\n' in prompt
+    assert ('<spec_document url="u">' in prompt) is (spec_length == 100)
+    assert "output directory" not in prompt.split("</wpt_style_guide>")[1]
