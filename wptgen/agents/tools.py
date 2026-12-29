@@ -648,9 +648,12 @@ def create_agent_tools(
                     )
                     cwd = commands.cwd
                 else:
+                    # Nobody sees a prompt to install a missing WebDriver,
+                    # so --yes installs it.
                     cmd = [
                         "./wpt",
                         "run",
+                        "--yes",
                         "--channel",
                         channel,
                     ]
@@ -670,6 +673,7 @@ def create_agent_tools(
                     result = subprocess.run(
                         cmd,
                         cwd=cwd,
+                        stdin=subprocess.DEVNULL,
                         capture_output=True,
                         text=True,
                         timeout=commands.test_timeout,

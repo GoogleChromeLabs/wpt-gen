@@ -928,10 +928,11 @@ def test_agent_tools_run_wpt_test_flag_injection(
     assert result["status"] == "success"
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
-    # cmd looks like: ['./wpt', 'run', '--channel', 'canary', '--headless',
-    # '--log-raw', ..., 'chrome', './--dummy-flag.html']
+    # cmd looks like: ['./wpt', 'run', '--yes', '--channel', 'canary',
+    # '--headless', '--log-raw', ..., 'chrome', './--dummy-flag.html']
     assert args[0][-1] == "./--dummy-flag.html"
-    assert args[0][0:2] == ["./wpt", "run"]
-    assert args[0][2:6] == ["--channel", "canary", "--headless", "--log-raw"]
-    assert args[0][7:] == ["chrome", "./--dummy-flag.html"]
+    assert args[0][0:3] == ["./wpt", "run", "--yes"]
+    assert args[0][3:7] == ["--channel", "canary", "--headless", "--log-raw"]
+    assert args[0][8:] == ["chrome", "./--dummy-flag.html"]
+    assert kwargs["stdin"] == subprocess.DEVNULL
     assert (kwargs["cwd"], kwargs["timeout"]) == (str(wpt_root.resolve()), 60)
