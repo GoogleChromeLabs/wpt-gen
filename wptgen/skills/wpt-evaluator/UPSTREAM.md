@@ -45,6 +45,11 @@ disagree, and Cloud Build checks out the commit from the benchmark manifest.
     content: `ai-policy.md` (LLM disclosure in commits and PR text),
     `out-of-band-metadata.md` changes (the RFC 237 `WEB_FEATURES.yml`
     format), and the `aamtest.md` events section.
+  - Benchmark seed labels re-reviewed, none changed: every cited passage is
+    identical at both commits, and IDLHARNESS-005 doesn't apply to the IDL
+    seed, which excludes nothing. All 29 corpus files still exist; only
+    `trusted-types-from-literal.tentative.html` changed (two stray `</link>`
+    tags removed).
 
 ## Upstream source documents
 
@@ -110,7 +115,9 @@ When upgrading to a newer upstream commit:
    [`references/linter-gap-analysis.md`](references/linter-gap-analysis.md)
    if the mapping changed.
 6. Update `wpt_upstream_commit` (and its comment) in `references/rules.yaml`
-   and `benchmarks/manifest.yaml`, and bump the rules `version`.
+   and `benchmarks/manifest.yaml`, and bump the rules `version`. Move the gap
+   benchmark's pin to the same commit, following "Updating a pin or hash" in
+   `benchmarks/gap/README.md`.
 7. Re-review the benchmark seed labels against the changed rules, check the
    corpus files still exist at the new commit, then set `rules_version` in
    `benchmarks/manifest.yaml` to the new rules version.

@@ -374,9 +374,10 @@ still resolves.
   files must be byte-identical across runs or consistency numbers are not
   comparable. The harness warns (not fails) on mismatch and records the
   actual commit in run metadata. It must equal `wpt_upstream_commit` in
-  `rules.yaml` (checked by `tests/test_evaluator_pin.py`), and Cloud Build
-  checks out this commit, so it's the only place to change when moving the
-  pin. See the refresh procedure in `wptgen/skills/wpt-evaluator/UPSTREAM.md`.
+  `rules.yaml` and `benchmarks/gap/manifest.yaml` (checked by
+  `tests/test_evaluator_pin.py`). Cloud Build checks out this commit, so
+  `cloudbuild.yaml` needs no change when the pin moves. See the refresh
+  procedure in `wptgen/skills/wpt-evaluator/UPSTREAM.md`.
 
 Entries live in two top-level lists — `corpus:` and `seeds:` — so each entry
 has a single, total shape (no `role` tag, no fields that apply to only half

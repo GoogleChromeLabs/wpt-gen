@@ -47,7 +47,9 @@
 #   gcloud builds submit --config cloudbuild.yaml \
 #     --substitutions=_GAP_SELECT="--feature-set dev"
 # It runs after the evaluator, on its own checkout at the commit pinned in
-# benchmarks/gap/manifest.yaml. The build fails if either benchmark fails.
+# benchmarks/gap/manifest.yaml. Both benchmarks pin the same commit, but the
+# evaluator copies seed files into its checkout and the gap benchmark needs a
+# clean one. The build fails if either benchmark fails.
 #   _GAP_SELECT          feature set, such as `--feature-set dev`; blank = off
 #   _GAP_REPEATS         repeats per feature
 #   _GAP_JOBS            concurrent audits

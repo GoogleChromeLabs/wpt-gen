@@ -15,8 +15,9 @@
 
 The evaluator rules (`rules.yaml`) and the evaluator benchmark
 (`benchmarks/manifest.yaml`) are pinned to the same upstream WPT commit, and
-Cloud Build checks out that commit by reading the benchmark manifest. These
-tests fail if the copies drift apart or a hard-coded pin creeps back in.
+Cloud Build checks out that commit by reading the benchmark manifest. The gap
+benchmark (`benchmarks/gap/manifest.yaml`) uses the same commit. These tests
+fail if the copies drift apart or a hard-coded pin creeps back in.
 """
 
 import os
@@ -34,6 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RULES_PATH = REPO_ROOT / "wptgen/skills/wpt-evaluator/references/rules.yaml"
 UPSTREAM_PATH = REPO_ROOT / "wptgen/skills/wpt-evaluator/UPSTREAM.md"
 MANIFEST_PATH = REPO_ROOT / "benchmarks/manifest.yaml"
+GAP_MANIFEST_PATH = REPO_ROOT / "benchmarks/gap/manifest.yaml"
 CLOUDBUILD_PATH = REPO_ROOT / "cloudbuild.yaml"
 
 FULL_SHA = re.compile(r"\b[0-9a-f]{40}\b")
@@ -50,6 +52,12 @@ def test_rules_and_benchmark_share_one_pin() -> None:
     manifest_pin = _load(MANIFEST_PATH)["wpt_upstream_commit"]
     assert FULL_SHA.fullmatch(str(rules_pin))
     assert manifest_pin == rules_pin
+
+
+def test_evaluator_and_gap_benchmarks_share_one_pin() -> None:
+    evaluator_pin = _load(MANIFEST_PATH)["wpt_upstream_commit"]
+    gap_pin = _load(GAP_MANIFEST_PATH)["wpt_upstream_commit"]
+    assert gap_pin == evaluator_pin
 
 
 def test_benchmark_labels_reviewed_against_current_rules() -> None:
