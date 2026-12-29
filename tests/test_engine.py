@@ -96,7 +96,7 @@ async def test_run_async_workflow_full_path(
 
     Ensures each phase is called.
     """
-    context = WorkflowContext(feature_id="feat-id")
+    context = WorkflowContext(feature_id="feat-id", agent_usage=[{"n": 1}])
     requirements = "reqs"
     audit = "audit"
     generated_tests = [("path", "content", "suggestion")]
@@ -126,6 +126,8 @@ async def test_run_async_workflow_full_path(
     mock_extraction_iterative.assert_not_called()
     mock_audit.assert_called_once()
     mock_gen.assert_called_once()
+    usage_file = engine._state_dir() / "agent_usage.json"
+    assert json.loads(usage_file.read_text()) == [{"n": 1}]
 
 
 @pytest.mark.asyncio

@@ -578,6 +578,10 @@ class WPTGenEngine:
             context.generated_tests = generated_tests
             self._save_resume_state(context)
             self._save_phase_artifacts(context, WorkflowPhase.GENERATION)
+            if context.agent_usage:
+                usage_file = self._state_dir() / "agent_usage.json"
+                with open(usage_file, "w", encoding="utf-8") as f:
+                    json.dump(context.agent_usage, f, indent=2)
             # Generation resolves the manifest itself if Phase 1 was skipped.
             self._save_wpt_checkout(context)
         elif context.generated_tests:

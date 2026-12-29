@@ -320,5 +320,14 @@ async def _generate_adk_loop(
     final_results = [r for sublist in results for r in sublist]
 
     ui.report_generation_summary(final_results)
+    agents = context.agent_usage
+    if agents:
+        minutes = sum(agent["seconds"] for agent in agents) / 60
+        model_calls = sum(agent["model_calls"] for agent in agents)
+        tokens = sum(agent["total_tokens"] for agent in agents)
+        ui.info(
+            f"{len(agents)} generator agent(s) took {minutes:.1f} min, "
+            f"{model_calls} model calls and {tokens:,} tokens."
+        )
 
     return final_results

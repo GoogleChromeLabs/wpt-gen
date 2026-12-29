@@ -66,7 +66,7 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
 
 *   **Responsibility:** Asks the user to approve each planned test file, and translates the approved ones into functional WPT-compliant code (e.g., JavaScript tests, Reftests, or Crashtests) using specific style guide instructions.
 *   **Inputs:** `WorkflowContext` (with the audit response, `test_suggestions` and `test_plan`), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
-*   **Outputs:** A list of generated test files, each represented as a tuple of `(Path, string content, suggestion_xml)`. Saves the initial versions of these files to disk.
+*   **Outputs:** A list of generated test files, each represented as a tuple of `(Path, string content, suggestion_xml)`. Saves the initial versions of these files to disk. `agent_usage.json` in the state directory has each agent's time, model calls, tool calls and tokens.
 *   **LLM Integration:** One agent per planned file, with the `wpt-generator` skill and tools to search, write, lint and run tests. It starts with what it would otherwise look up: the spec sections (if they're 60,000 characters or less together), the files in the target directory and the WPT style guide.
     *   **System Prompt:** `adk_test_generator_system.jinja`
     *   **User Prompt:** `adk_test_generator.jinja`

@@ -15,6 +15,7 @@
 """Agentic test generation using the Google ADK framework."""
 
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -241,11 +242,16 @@ async def generate_test_with_adk(
         )
 
         # We just consume the stream to let the agent run.
+        start = time.monotonic()
+        model_calls = tool_calls = 0
         with ADKStreamManager(
             ui, config=StreamConfig(include_thoughts=config.include_thoughts)
         ) as stream_manager:
             async for event in events:
                 stream_manager.process_event(event)
+                model_calls += event.usage_metadata is not None
+                tool_calls += len(event.get_function_calls())
+        seconds = time.monotonic() - start
 
         results = []
         if not generated_paths:
@@ -266,6 +272,21 @@ async def generate_test_with_adk(
                     f"Failed to read securely generated file '{path_str}': {e}"
                 )
 
+        usage = stream_manager.token_usage
+        context.agent_usage.append(
+            {
+                "suggestion": extract_xml_tag(suggestion_xml, "file")
+                or extract_xml_tag(suggestion_xml, "description"),
+                "files": [path.name for path, _, _ in results],
+                "seconds": round(seconds, 1),
+                "model_calls": model_calls,
+                "tool_calls": tool_calls,
+                "prompt_tokens": usage.prompt_tokens,
+                "cached_tokens": usage.cached_tokens,
+                "output_tokens": usage.candidates_tokens,
+                "total_tokens": usage.total_tokens,
+            }
+        )
         return results
 
     finally:

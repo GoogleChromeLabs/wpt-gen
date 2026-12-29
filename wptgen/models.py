@@ -239,6 +239,9 @@ class WorkflowContext:
     generated_tests: list[tuple[Path, str, str]] | None = None
     # Feature IDs the generator declared per test path, with its reason.
     feature_mappings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Per generator agent: time, model and tool calls, and tokens. Saved in
+    # agent_usage.json, not with the resume state.
+    agent_usage: list[dict[str, Any]] = field(default_factory=list)
     wpt_urls: list[str] | None = None
     markdown_report: str | None = None
     # Manifest and checkout state captured at the start of the run.

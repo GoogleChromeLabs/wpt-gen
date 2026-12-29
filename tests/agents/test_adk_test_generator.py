@@ -108,8 +108,15 @@ async def test_generate_test_with_adk(
             ],
         )
 
-        # Yield an empty mock event to simulate the stream finishing
-        yield MagicMock()
+        yield Event(
+            author="agent",
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=100,
+                cached_content_token_count=80,
+                candidates_token_count=5,
+                total_token_count=105,
+            ),
+        )
 
     mock_runner_instance.run_async = mock_run_async
 
@@ -169,6 +176,18 @@ async def test_generate_test_with_adk(
         "adk_test_generator.jinja"
     ).render.call_args.kwargs
     assert prompt_kwargs["spec_contents"] == {"spec1": "fake spec"}
+    [usage] = context.agent_usage
+    assert usage.pop("seconds") >= 0
+    assert usage == {
+        "suggestion": None,
+        "files": ["my-feature-1.html"],
+        "model_calls": 1,
+        "tool_calls": 0,
+        "prompt_tokens": 100,
+        "cached_tokens": 80,
+        "output_tokens": 5,
+        "total_tokens": 105,
+    }
     msg = (
         "wpt-generator skill directory not found. Agent will generate tests "
         "without skill guidance."
