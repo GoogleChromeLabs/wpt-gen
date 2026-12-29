@@ -376,9 +376,8 @@ def generate(
         typer.Option(
             "--yes-tests",
             help=(
-                "Automatically confirm and generate all proposed test "
-                "suggestions, and write their WEB_FEATURES.yml mappings, "
-                "without prompting."
+                "Automatically confirm and generate all planned tests, and "
+                "write their WEB_FEATURES.yml mappings, without prompting."
             ),
         ),
     ] = False,

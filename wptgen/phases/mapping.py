@@ -17,10 +17,12 @@
 import json
 import re
 import subprocess
-import urllib.error
 from dataclasses import asdict, dataclass, field
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from wptgen.config import Config
 from wptgen.context import fetch_feature_yaml
@@ -123,19 +125,19 @@ def _plan(
     return planned
 
 
-def _unknown_features(
-    planned: list[PlannedMapping], known: set[str], ref: str
+def unknown_features(
+    feature_ids: set[str], known: set[str], ref: str
 ) -> list[str]:
-    """The planned feature IDs that web-features doesn't have at `ref`."""
-    ids = {f for p in planned for f in p.feature_ids} - known
+    """The feature IDs that aren't `known` and web-features doesn't have at
+    `ref`."""
     try:
         return sorted(
             f
-            for f in ids
+            for f in feature_ids - known
             if not _FEATURE_ID.fullmatch(f)
             or fetch_feature_yaml(f, ref=ref) is None
         )
-    except (urllib.error.URLError, OSError) as e:
+    except (OSError, HTTPException, ValueError, yaml.YAMLError) as e:
         raise WorkflowError(f"Could not check web feature IDs: {e}") from e
 
 
@@ -315,7 +317,11 @@ def _map_and_check(
     known = {feature_id} | (
         set(load_manifest_data(before)) if before else set()
     )
-    unknown = _unknown_features(report.planned, known, config.web_features_ref)
+    unknown = unknown_features(
+        {f for p in report.planned for f in p.feature_ids},
+        known,
+        config.web_features_ref,
+    )
     if unknown:
         report.problems.append(f"Unknown web feature IDs: {_ids(unknown)}")
         return

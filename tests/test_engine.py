@@ -16,6 +16,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -862,6 +863,90 @@ async def test_audit_without_the_option_drops_related_tests(
     context = audit.call_args.args[0]
     assert context.wpt_context.test_contents == {"a.html": ""}
     assert context.related_test_search == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "planned_ids", "expect_call"),
+    [
+        ("generation", ["R1"], False),
+        ("generation", ["R1", "R2"], True),
+        ("planning", ["R1"], True),
+        ("coverage_audit", ["R1"], True),
+    ],
+)
+async def test_resumed_run_reuses_a_plan_of_the_same_suggestions(
+    engine: WPTGenEngine,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    phase: str,
+    planned_ids: list[str],
+    expect_call: bool,
+) -> None:
+    """A finished run's saved plan is made again if the resumed run starts
+    before generation, or if the suggestions aren't the ones it placed."""
+    state = tmp_path / "state"
+    state.mkdir()
+    engine.config.state_dir = str(state)
+    engine.config.resume_from = WorkflowPhase(phase)
+    suggestion = {"requirement_id": "R1", "category": "C", "description": "D"}
+    requirement: dict[str, Any] = {
+        "id": "R1",
+        "category": "C",
+        "description": "D",
+        "spec_quote": "",
+        "spec_url": None,
+        "anchors": [],
+        "status": "uncovered",
+    }
+    related = {"related": [{"path": "a.html"}]}
+    saved_plan = {
+        "entries": [{"file": "old.html", "covers": planned_ids}],
+        "skipped": [],
+    }
+    for name, data in (
+        ("requirements", {"requirements": [requirement]}),
+        (
+            "test_suggestions",
+            {"audit_response": "audit", "suggestions": [suggestion]},
+        ),
+        ("related_tests", related),
+        ("test_plan", saved_plan),
+    ):
+        (state / f"{name}.json").write_text(json.dumps(data))
+    mocker.patch(
+        "wptgen.engine.run_context_assembly",
+        return_value=WorkflowContext(
+            feature_id="feat-id",
+            metadata=FeatureMetadata("Feat", "Desc", ["http://spec"]),
+            wpt_context=WPTContext(),
+        ),
+    )
+    mocker.patch(
+        "wptgen.engine.run_coverage_audit",
+        return_value="<audit_worksheet>\nR1: D -> [UNCOVERED]\n"
+        "</audit_worksheet>",
+    )
+    new_plan = {"entries": [{"file": "new.html", "covers": ["R1"]}]}
+    planner = mocker.patch(
+        "wptgen.engine.run_test_planning", return_value=new_plan
+    )
+    generation = mocker.patch(
+        "wptgen.engine.run_test_generation", return_value=[]
+    )
+
+    await engine._run_async_workflow("feat-id")
+
+    assert planner.called is expect_call
+    context = generation.call_args.args[0]
+    assert context.test_plan == (new_plan if expect_call else saved_plan)
+    assert json.loads((state / "test_plan.json").read_text()) == (
+        context.test_plan
+    )
+    # An audit without the option drops an earlier run's related tests.
+    audited = phase == "coverage_audit"
+    assert context.related_test_search == ({} if audited else related)
+    assert (state / "related_tests.json").exists() is not audited
 
 
 @pytest.mark.asyncio

@@ -58,6 +58,24 @@ SUGGESTION: dict[str, Any] = {
 }
 
 
+def _plan(**entry: Any) -> dict[str, Any]:
+    """A plan with one entry, for SUGGESTION's requirement."""
+    return {
+        "target_directory": "api",
+        "entries": [
+            {
+                "file": "api/a.html",
+                "covers": ["R1"],
+                "approach": "Add a subtest.",
+                "also_checks": [],
+                "related_tests": [],
+                **entry,
+            }
+        ],
+        "skipped": [],
+    }
+
+
 @pytest.mark.asyncio
 async def test_run_test_generation_satisfied(
     mock_config: Config, mock_ui: MagicMock, mock_llm: MagicMock
@@ -118,6 +136,8 @@ async def test_run_test_generation_none_selected(
         audit_response="audit",
         requirements=REQUIREMENTS,
         test_suggestions=[SUGGESTION],
+        web_features_manifest=_manifest(Path(__file__)),
+        test_plan=_plan(),
     )
     jinja_env = MagicMock()
 
@@ -138,15 +158,21 @@ async def test_run_test_generation_adk(
     mock_llm: MagicMock,
     mocker: MockerFixture,
 ) -> None:
-    """Approved suggestions reach the generator as XML built by wpt-gen,
-    not the audit's own copies."""
+    """Each planned file is approved once, and reaches the generator with all
+    its suggestions as XML built by wpt-gen, not the audit's own copies."""
+    second = dict(SUGGESTION, requirement_id="R3", description="Also throws")
     context = WorkflowContext(
         feature_id="feat",
         metadata=FeatureMetadata("Feat", "D", ["url"]),
         audit_response="<test_suggestions><test_suggestion><description>Copy"
         "</description></test_suggestion></test_suggestions>",
         requirements=REQUIREMENTS,
-        test_suggestions=[SUGGESTION],
+        test_suggestions=[SUGGESTION, second],
+        web_features_manifest=_manifest(Path(__file__)),
+        test_plan=_plan(
+            covers=["R1", "R3"],
+            also_checks=[{"feature": "other", "reason": "Why."}],
+        ),
     )
     mock_ui.confirm.return_value = True
 
@@ -160,11 +186,77 @@ async def test_run_test_generation_adk(
     )
 
     assert not results
+    mock_ui.confirm.assert_called_once()
+    shown = mock_ui.report_test_suggestion.call_args.args[2]
+    assert "⚠ This test also checks a rule of other: Why." in shown
     approved = mock_adk.call_args.args[0]
     assert len(approved) == 1
+    assert "<file>api/a.html</file>" in approved[0]
+    assert approved[0].count("<test_suggestion>") == 2
     assert "go() throws a TypeError" in approved[0]
     assert "<spec_quote>throw a TypeError</spec_quote>" in approved[0]
     assert "Copy" not in approved[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("choice", "yes_tests", "expected"),
+    [
+        ("new", False, "<approach>Add a subtest. Write a new test file"),
+        ("extend", False, "<extends>true</extends>"),
+        ("skip", False, None),
+        ("extend", True, "<approach>Add a subtest. Write a new test file"),
+    ],
+)
+async def test_run_test_generation_extending_a_test_of_another_feature(
+    mock_config: Config,
+    mock_ui: MagicMock,
+    mock_llm: MagicMock,
+    mocker: MockerFixture,
+    choice: str,
+    yes_tests: bool,
+    expected: str | None,
+) -> None:
+    """Extending a test mapped to another feature is offered as a new file,
+    which --yes-tests picks."""
+    mock_config.yes_tests = yes_tests
+    mock_ui.prompt.return_value = choice
+    context = WorkflowContext(
+        feature_id="feat",
+        metadata=FeatureMetadata("Feat", "D", ["url"]),
+        audit_response="audit",
+        requirements=REQUIREMENTS,
+        test_suggestions=[SUGGESTION],
+        web_features_manifest=_manifest(Path(__file__)),
+        test_plan=_plan(),
+    )
+    mocker.patch(
+        "wptgen.phases.generation.with_existing_files",
+        return_value=[
+            {
+                **context.test_plan["entries"][0],
+                "extends": True,
+                "mapped_to": ["other"],
+            }
+        ],
+    )
+    mock_adk = mocker.patch(
+        "wptgen.phases.generation._generate_adk_loop", return_value=[]
+    )
+
+    await run_test_generation(
+        context, mock_config, mock_llm, mock_ui, MagicMock()
+    )
+
+    shown = mock_ui.report_test_suggestion.call_args.args[2]
+    assert "This test is mapped to other." in shown
+    mock_ui.confirm.assert_not_called()
+    if expected is None:
+        mock_adk.assert_not_called()
+    else:
+        [approved] = mock_adk.call_args.args[0]
+        assert expected in approved
+        assert ("<file>" in approved) == ("<extends>" in approved)
 
 
 @pytest.mark.asyncio
@@ -175,7 +267,6 @@ async def test_generate_adk_loop(
     tasks.
     """
     mock_config.output_dir = "test_dir"
-    mock_config.brief_suggestions = False
 
     suggestion_xml = (
         "<test_suggestion><title>T1</title>"
@@ -198,7 +289,7 @@ async def test_generate_adk_loop(
 
     jinja_env = MagicMock()
     mock_resolve = mocker.patch(
-        "wptgen.phases.generation.resolve_web_features_manifest",
+        "wptgen.phases.context_assembly.resolve_web_features_manifest",
         new_callable=AsyncMock,
         return_value=_manifest(Path("/cache/abc.json")),
     )
@@ -245,7 +336,7 @@ async def test_generate_adk_loop_reuses_run_manifest(
         return_value=[],
     )
     mock_resolve = mocker.patch(
-        "wptgen.phases.generation.resolve_web_features_manifest",
+        "wptgen.phases.context_assembly.resolve_web_features_manifest",
         new_callable=AsyncMock,
     )
 
@@ -282,7 +373,7 @@ async def test_generate_adk_loop_re_resolves_missing_manifest(
     )
     fresh = _manifest(tmp_path / "fresh.json")
     mock_resolve = mocker.patch(
-        "wptgen.phases.generation.resolve_web_features_manifest",
+        "wptgen.phases.context_assembly.resolve_web_features_manifest",
         new_callable=AsyncMock,
         return_value=fresh,
     )
@@ -335,6 +426,8 @@ async def test_run_single_test_generation(
     assert "A cool feature" in suggestions_xml[0]
     assert "<title>Cool Test</title>" in suggestions_xml[0]
     assert "<test_type>testharness</test_type>" in suggestions_xml[0]
+    assert "<spec_url>http://spec.com</spec_url>" in suggestions_xml[0]
+    assert "<feature_id>custom-feat</feature_id>" in suggestions_xml[0]
 
     assert context.feature_id == "custom-feat"
     assert context.metadata.specs == ["http://spec.com"]

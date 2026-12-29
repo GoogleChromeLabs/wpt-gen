@@ -60,7 +60,7 @@ GREP_TIMEOUT_SECONDS = 120
 
 TEST_SUFFIXES = (".html", ".htm", ".xhtml", ".xht", ".svg", ".js")
 # Directories and names that hold no tests.
-_NOT_TEST_RE = re.compile(
+NOT_TEST_RE = re.compile(
     r"(^|/)(resources|support|reference|tools|docs)/|-ref\.|-notref\."
 )
 _TERM_RE = re.compile(r"(?s)<term>(.*?)</term>")
@@ -132,7 +132,7 @@ def rank_candidates(
         path
         for path in hits
         if path.endswith(TEST_SUFFIXES)
-        and not _NOT_TEST_RE.search(path)
+        and not NOT_TEST_RE.search(path)
         and path not in exclude
     ]
     return sorted(

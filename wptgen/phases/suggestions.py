@@ -109,7 +109,7 @@ def structured_requirements(context: WorkflowContext) -> list[dict[str, Any]]:
     return requirements
 
 
-def _repository_paths(paths: Iterable[str], wpt_root: Path | None) -> list[str]:
+def repository_paths(paths: Iterable[str], wpt_root: Path | None) -> list[str]:
     """The tests, as paths from the WPT root."""
     tests = []
     for path in paths:
@@ -126,8 +126,8 @@ def record_audit_verdicts(
     """Sets each requirement's ``status`` and cited ``tests`` from the audit
     worksheet, the only place wpt-gen reads it."""
     wpt_context = context.wpt_context or WPTContext()
-    audited = _repository_paths(wpt_context.test_contents, wpt_root)
-    related = _repository_paths(wpt_context.related_tests, wpt_root)
+    audited = repository_paths(wpt_context.test_contents, wpt_root)
+    related = repository_paths(wpt_context.related_tests, wpt_root)
 
     def resolve(cited: str) -> str:
         cited = cited.strip().strip("`").lstrip("/")
@@ -192,11 +192,22 @@ def build_test_suggestions(context: WorkflowContext) -> list[dict[str, Any]]:
     ]
 
 
-def to_suggestion_xml(suggestion: dict[str, Any]) -> str:
-    """The <test_suggestion> block a generator agent receives."""
+def to_suggestion_xml(
+    suggestion: dict[str, Any], spec_urls: list[str] | None = None
+) -> str:
+    """The <test_suggestion> block the planner and a generator agent receive.
+
+    It links to the spec section the requirement's quote is from, or to all
+    of `spec_urls` if the quote wasn't found."""
+    if spec_urls and suggestion.get("spec_url"):
+        spec_urls = [suggestion["spec_url"]]
+    tags = [
+        ("requirement_id", suggestion["requirement_id"]),
+        ("description", suggestion["description"]),
+        ("spec_quote", suggestion.get("spec_quote")),
+        *[("spec_url", url) for url in spec_urls or []],
+    ]
     lines = [
-        f"  <{field}>{escape(suggestion[field])}</{field}>"
-        for field in ("description", "spec_quote")
-        if suggestion.get(field)
+        f"  <{tag}>{escape(value)}</{tag}>" for tag, value in tags if value
     ]
     return "\n".join(["<test_suggestion>", *lines, "</test_suggestion>"])

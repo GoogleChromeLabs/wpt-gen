@@ -205,7 +205,8 @@ def test_build_test_suggestions(tmp_path: Path) -> None:
 
 
 def test_to_suggestion_xml() -> None:
-    """The generator's block has escaped text, and no empty spec quote."""
+    """The block has escaped text and no empty spec quote, and links to the
+    quote's section, or to every spec if the quote wasn't found."""
     suggestion = {
         "requirement_id": "R2",
         "description": "go() throws a <TypeError>",
@@ -214,6 +215,13 @@ def test_to_suggestion_xml() -> None:
 
     assert to_suggestion_xml(suggestion) == (
         "<test_suggestion>\n"
+        "  <requirement_id>R2</requirement_id>\n"
         "  <description>go() throws a &lt;TypeError&gt;</description>\n"
         "</test_suggestion>"
+    )
+    urls = ["https://spec/#a", "https://spec/#b"]
+    assert to_suggestion_xml(suggestion, urls).count("<spec_url>") == 2
+    suggestion["spec_url"] = urls[1]
+    assert "\n  <spec_url>https://spec/#b</spec_url>\n</" in to_suggestion_xml(
+        suggestion, urls
     )

@@ -12,11 +12,20 @@ This skill enables an ADK agent to generate Web Platform Tests (WPT) from minima
 
 When asked to generate a WPT from an XML test suggestion, follow these steps:
 
-### 1. Parse the test suggestion
-Extract the following elements from the `<test_suggestion>` XML snippet provided by the user:
+### 1. Parse the request
+The request is either one `<test_suggestion>`, or a `<test_plan_entry>`: one test file to write, covering every `<test_suggestion>` it contains. A plan entry can have:
+- `<file>`: The file to write or extend, as a path from the repository root. Use it unless your research in steps 2–4 shows a better place, and say why in your final message.
+- `<extends>`: `true` when `<file>` is an existing test. Add your subtests to it, reusing its setup and helpers, and leave its existing subtests as they are.
+- `<approach>`: What the planner expects the test to assert and how to observe it. Check it against the spec and existing tests before relying on it.
+- `<also_checks>` (can be multiple): Another web feature whose rule the entry's assertions also check, and why.{% if maps_web_features %} If your tests do check it, list it in `feature_mappings` with that reason.{% endif %} It isn't another behavior to test.
+- `<related_test>` (can be multiple): An existing test that covers a related requirement, as a path from the repository root. A good place to start your research.
+- `<target_directory>`: The directory for new tests of this feature.
+
+Extract the following elements from each `<test_suggestion>`, and from the plan entry around it:
 {% if has_feature_id %}
 - `<feature_id>`: Used to find where the test should live.
 {% endif %}
+- `<requirement_id>` (optional): wpt-gen's own id for the requirement. Never write it in a test.
 - `<description>`: The underlying requirement or specification behavior to test.
 - `<spec_quote>` (optional): The exact specification text the requirement comes from. Use it to check that your assertions match what the spec actually says.
 - `<spec_url>` (can be multiple): A link to the specification. You MUST include these exact URLs in the generated test (using `<link rel="help" href="...">` for HTML tests, or as a single-line comment for `.js` tests).
@@ -24,8 +33,8 @@ Extract the following elements from the `<test_suggestion>` XML snippet provided
 ### 2. Locate the Test Directory
 {% if has_feature_id %}
 Determine where this test belongs in the repository by finding where the feature's existing tests live.
-1. Use the `search_feature_tests` tool with the `<feature_id>` to find existing tests for this feature.
-2. Review the output to determine the target directory.
+1. If the request has a `<target_directory>`, start there. Otherwise, use the `search_feature_tests` tool with the `<feature_id>` to find existing tests for this feature.
+2. Confirm that the directory fits the `<description>`. If it doesn't, use `search_feature_tests` to find a better one.
 {% else %}
 Determine where this test belongs in the repository based on the specification URL and the feature description.
 1. Broadly search the repository for keywords related to the API or feature.
@@ -37,7 +46,7 @@ Since you are not provided with explicit steps or a test type, you MUST research
 {% endif %}1. Use the `list_directory` and `search_files` tools to explore existing tests in the target directory.
 2. Broaden your search: Search the broader repository (or related parent directories) for the API name or feature (e.g., `fetchLater`) to find existing test ecosystems, helper files (`resources/`), or data-driven testing paradigms that might live in adjacent directories.
 3. **IDL Check:** If the `<description>` involves testing interface exposure, attributes, or methods, you MUST check the repository's `interfaces/` directory for a corresponding `.idl` file (e.g., `interfaces/crash-reporting.idl`). If it exists, this strongly indicates you should use `idlharness.js` instead of manual boolean assertions.
-4. Read 1 or 2 existing tests that seem related to the `<description>`. Treat these as "Golden Examples".
+4. Read 1 or 2 existing tests that seem related to the `<description>`, starting with any `<related_test>` that fits. Treat these as "Golden Examples".
 5. Based on the requirement and the golden examples, decide on the best **Test Type**:
    - **Testharness test**: Best for JS APIs, parsing, DOM manipulation, or computed CSS values.
    - **Reftest**: Best for visual/rendering layout matching.
@@ -55,7 +64,7 @@ Before creating a new file, rigorously check if the test logic belongs in existi
 6. **Naming Conflicts:** If a file with the proposed name already exists, you MUST either append the new test logic to the existing file (if logically appropriate) or generate a new unique filename by incrementing a numerical suffix (e.g., changing `-001.html` to `-002.html`) to prevent overwriting existing work.
 7. **Existing Test Expansion:** If you detect that the core assertion of the WPT test suggestion is already present in an existing test (i.e. a test perfectly matching the test suggestion exists), you MUST ensure all specification edge cases, permutations, or multi-level DOM configurations are thoroughly exercised, and expand the existing test file as necessary instead of creating a redundant new test.
    - **Handling `.tentative` files:** If an existing `.tentative` file matches your test suggestion, append your new test cases directly to it. **Do NOT remove the `.tentative` suffix or rename the file** to "upgrade" it unless explicitly instructed to do so by the user.
-{% if has_feature_id %}8. **Keep Tests Isolated to the Feature:** Write tests that exercise `<feature_id>` alone wherever possible. Only add to an existing file that `search_feature_tests` returns for `<feature_id>`; if the closest existing file covers a different feature, create a new file instead.
+{% if has_feature_id %}8. **Keep Tests Isolated to the Feature:** Write tests that exercise `<feature_id>` alone wherever possible. Only add to an existing file that the plan entry says to extend, or that `search_feature_tests` returns for `<feature_id>`; otherwise, if the closest existing file covers a different feature, create a new file instead.
 {% endif %}
 ### 5. Load References & Generate the Test
 **Before writing any code**, you MUST read the appropriate style guides to ensure correct formatting and syntax:
@@ -72,6 +81,7 @@ Before creating a new file, rigorously check if the test logic belongs in existi
 Write the appropriate WPT test to strictly satisfy the `<description>` using the `write_file` tool:
 - **CRITICAL RULE: Style Guides > Golden Examples:** Existing tests ("Golden Examples") sometimes contain legacy code and violate current best practices. You should prioritize the explicit rules in the style guides over the paradigms found in surrounding files. Use existing files to understand the *domain logic*, but rely exclusively on the style guides for the *implementation syntax*.
 - **Omit HTML Boilerplate:** Unless the test strictly requires attaching attributes to the root elements, you MUST omit standard `<html>`, `<head>`, and `<body>` tags in your generated `.html` files (including references) to keep tests focused and concise, even if "Golden Examples" include them. Start directly with `<!DOCTYPE html>` and `<meta charset="utf-8">`.
+- **Write for WPT Reviewers:** Subtest names, comments, `<title>` and `<meta name="assert">` describe the behavior in the spec's terms. Don't mention wpt-gen or anything that only this request uses, such as requirement ids, plan entries or suggestions. Match the comments in the tests around it: comment only what the code doesn't show, such as why a value was chosen or which spec step an assertion follows.
 - **Deduce Expectations:** Carefully deduce the exact pass/fail condition and assertions from the `<description>`. If the requirement is highly complex or vague, use the `fetch_spec_content` tool to fetch the `<spec_url>` text to gain deeper context before writing the test.
 - **CRITICAL RULE: Minimize Specification Boilerplate:** Only use the APIs strictly required to trigger the behavior described in the `<description>`. Do not include optional features or initialization boilerplate from the spec unless explicitly required by the core assertion.
 - **CRITICAL RULE: Domain Helpers > Golden Examples:** Check if a built-in helper exists in the local `resources/` directory to avoid repetitive boilerplate. Even if your "Golden Example" writes out boilerplate logic manually (e.g., manually polling, fetching, resolving a sequence of events, or establishing positive controls), you MUST aggressively replace that boilerplate if a higher-level abstraction exists in a local helper file. **When you identify a helper file, you MUST perform an exhaustive audit of its entire exported API (e.g., reading the whole `helper.js` file using `read_file`) to discover all available utilities (like `wait()`, `delay()`, or custom assertions). Do not restrict your usage only to the specific functions the Golden Example used.**

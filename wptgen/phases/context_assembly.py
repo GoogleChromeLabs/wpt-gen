@@ -15,6 +15,7 @@
 """Phase 1: Context Assembly - Gathering specifications and existing tests."""
 
 import asyncio
+from pathlib import Path
 
 from wptgen.config import Config
 from wptgen.context import (
@@ -78,6 +79,24 @@ async def resolve_web_features_manifest(
             "manifest for this run includes them."
         )
     return resolved
+
+
+async def ensure_web_features_manifest(
+    context: WorkflowContext, config: Config, ui: UIProvider
+) -> None:
+    """Resolves the manifest again if the run has none, or the one recorded
+    for a resumed run is no longer cached."""
+    if context.feature_id and config.wpt_path:
+        manifest = context.web_features_manifest
+        if manifest is None or not Path(manifest.path).is_file():
+            if manifest is not None:
+                ui.warning(
+                    "The web-features manifest recorded for this run is no "
+                    "longer cached; resolving it again."
+                )
+            context.web_features_manifest = await resolve_web_features_manifest(
+                config, ui
+            )
 
 
 async def run_context_assembly(

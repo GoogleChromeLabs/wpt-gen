@@ -37,6 +37,7 @@ class WorkflowPhase(StrEnum):
     REQUIREMENTS_EXTRACTION = "requirements_extraction"
     RELATED_TESTS = "related_tests"
     COVERAGE_AUDIT = "coverage_audit"
+    PLANNING = "planning"
     GENERATION = "generation"
     EVALUATION = "evaluation"
     CONFORMANCE_EVALUATION = "conformance_evaluation"
@@ -231,6 +232,8 @@ class WorkflowContext:
     suggestions: list[str] = field(default_factory=list)
     # One per uncovered requirement, built by wpt-gen after the audit.
     test_suggestions: list[dict[str, Any]] = field(default_factory=list)
+    # The test files planned from the suggestions; see run_test_planning.
+    test_plan: dict[str, Any] = field(default_factory=dict)
     approved_suggestions_xml: list[str] = field(default_factory=list)
     mdn_contents: list[str] | None = None
     generated_tests: list[tuple[Path, str, str]] | None = None
@@ -259,6 +262,7 @@ class WorkflowContext:
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
             "test_suggestions": self.test_suggestions,
+            "test_plan": self.test_plan,
             "approved_suggestions_xml": self.approved_suggestions_xml,
             "mdn_contents": self.mdn_contents,
             "generated_tests": (
@@ -323,6 +327,7 @@ class WorkflowContext:
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),
             test_suggestions=data.get("test_suggestions") or [],
+            test_plan=data.get("test_plan") or {},
             approved_suggestions_xml=data.get("approved_suggestions_xml", []),
             mdn_contents=data.get("mdn_contents"),
             generated_tests=generated_tests,

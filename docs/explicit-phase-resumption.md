@@ -14,7 +14,8 @@ As WPT-Gen completes each major phase, it automatically serializes the structure
 
 1. **`requirements.json`**: Saved after Phase 2 (Requirements Extraction). Contains the extracted technical requirements from the specification. Phase 3 saves it again with each requirement's audit verdict.
 2. **`test_suggestions.json`**: Saved after Phase 3 (Coverage Audit). Contains the audit response and the test suggestions wpt-gen built from it, one per uncovered requirement.
-3. **`generated_tests.json`**: Saved after Phase 4 (Test Generation). Contains the raw generated test code and file paths.
+3. **`test_plan.json`**: Saved before Phase 4 (Test Generation). Contains the test files planned from the suggestions.
+4. **`generated_tests.json`**: Saved after Phase 4 (Test Generation). Contains the raw generated test code and file paths.
 
 These artifacts act as the "memory" of the workflow, allowing `wpt-gen` to seamlessly pick up where it left off.
 
@@ -29,7 +30,8 @@ This flag tells WPT-Gen to skip all phases prior to the specified phase and begi
 - `requirements_extraction` (Phase 2)
 - `related_tests` (between Phases 2 and 3, with `--find-related-tests`)
 - `coverage_audit` (Phase 3)
-- `generation` (Phase 4)
+- `planning` (between Phases 3 and 4)
+- `generation` (Phase 4). A saved plan is reused if it still has the same suggestions.
 
 ### `--state-dir` (or `--tests-dir`)
 

@@ -47,6 +47,7 @@ def test_load_config_default_gemini_happy_path(
         "requirements_extraction": "reasoning",
         "related_tests": "reasoning",
         "coverage_audit": "reasoning",
+        "planning": "reasoning",
         "generation": "lightweight",
         "evaluation": "reasoning",
         "conformance_evaluation": "reasoning",

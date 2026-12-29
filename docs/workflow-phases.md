@@ -50,10 +50,22 @@ The `wpt-gen generate` command orchestrates a complex, multi-phase agentic workf
     *   **System Prompt:** `coverage_audit_system.jinja`
     *   **User Prompt:** `coverage_audit.jinja`
 
+## Test Planning (`planning.py`)
+
+*   **Responsibility:** Between Phases 3 and 4, groups the test suggestions into test files, so that one generator agent writes each file instead of one agent per suggestion.
+*   **Inputs:** `WorkflowContext` (with `test_suggestions`, the audit's verdicts and any related tests), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
+*   **Steps:**
+    1. One model call (`test_planning_system.jinja`, `test_planning.jinja`) reads the suggestions, the files in the target directory, and up to 20 existing tests with what each covers and the features it's mapped to. A single suggestion needs no call.
+    2. wpt-gen checks that the plan places every suggestion exactly once: in a file, or skipped with a reason. A suggestion that the plan leaves out gets a test of its own. Other features the plan says a file also checks are dropped if web-features doesn't have them.
+    3. A planned file that already exists is extended. The planner is asked to extend only tests that aren't mapped to another feature, because WPT maps whole files. If it plans to extend one anyway, approval offers a new file instead, and `--yes-tests` picks that.
+*   **Target directory:** `--output-dir` if it's set, or else the directory with most of the tests mapped to the feature. If none are mapped, the one with most of the related tests.
+*   **Outputs:** `WorkflowContext.test_plan` and `test_plan.json`: the target directory, each planned file with the requirements it covers, and the skipped requirements.
+*   **LLM Integration:** The call uses the `planning` phase's model.
+
 ## Phase 4: Test Generation (`generation.py`)
 
-*   **Responsibility:** Translates user-selected test suggestions into functional WPT-compliant code (e.g., JavaScript tests, Reftests, or Crashtests) using specific style guide instructions.
-*   **Inputs:** `WorkflowContext` (with the audit response and `test_suggestions`), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
+*   **Responsibility:** Asks the user to approve each planned test file, and translates the approved ones into functional WPT-compliant code (e.g., JavaScript tests, Reftests, or Crashtests) using specific style guide instructions.
+*   **Inputs:** `WorkflowContext` (with the audit response, `test_suggestions` and `test_plan`), `Config`, `LLMClient`, `UIProvider`, `jinja_env`.
 *   **Outputs:** A list of generated test files, each represented as a tuple of `(Path, string content, suggestion_xml)`. Saves the initial versions of these files to disk.
 *   **LLM Integration:** The LLM receives the test suggestion, WPT authoring guidelines, and relevant spec context to generate valid, idiomatic code for the new test files.
     *   **System Prompt:** `test_generation_system.jinja`

@@ -34,6 +34,7 @@ from wptgen.phases.mapping import (
     run_web_features_mapping,
 )
 from wptgen.phases.generation import run_test_generation
+from wptgen.phases.planning import plan_is_current, run_test_planning
 from wptgen.phases.related_tests import run_related_test_discovery
 from wptgen.phases.requirements_extraction import (
     run_requirements_extraction,
@@ -62,13 +63,16 @@ __all__ = [
 
 
 # What the phases after context assembly save, kept when a resumed run has to
-# gather its context again. The related tests are searched for again.
+# gather its context again. A run that audits again has no
+# `related_test_search` here, so it searches again.
 _LATER_PHASE_FIELDS = (
     "requirements_xml",
     "requirements",
     "description_conflicts",
+    "related_test_search",
     "audit_response",
     "test_suggestions",
+    "test_plan",
     "generated_tests",
     "feature_mappings",
 )
@@ -175,6 +179,27 @@ class WPTGenEngine:
                     audit_data = json.load(f)
                 context.audit_response = audit_data.get("audit_response")
                 context.test_suggestions = audit_data.get("suggestions") or []
+            except Exception:
+                pass
+
+        # Only the planner reads the search itself. An audit also needs the
+        # related tests' contents, which aren't saved here.
+        related_file = state_dir / "related_tests.json"
+        if related_file.exists() and self.config.resume_from in (
+            WorkflowPhase.PLANNING,
+            WorkflowPhase.GENERATION,
+        ):
+            try:
+                with open(related_file, encoding="utf-8") as f:
+                    context.related_test_search = json.load(f) or {}
+            except Exception:
+                pass
+
+        plan_file = state_dir / "test_plan.json"
+        if plan_file.exists():
+            try:
+                with open(plan_file, encoding="utf-8") as f:
+                    context.test_plan = json.load(f) or {}
             except Exception:
                 pass
 
@@ -316,6 +341,15 @@ class WPTGenEngine:
                     f,
                     indent=2,
                 )
+            # An earlier audit's plan and related tests don't belong with
+            # these suggestions.
+            (state_dir / "test_plan.json").unlink(missing_ok=True)
+            if not context.related_test_search:
+                (state_dir / "related_tests.json").unlink(missing_ok=True)
+
+        elif phase == WorkflowPhase.PLANNING:
+            with open(state_dir / "test_plan.json", "w", encoding="utf-8") as f:
+                json.dump(context.test_plan, f, indent=2)
 
         elif phase == WorkflowPhase.GENERATION and context.generated_tests:
             tests_json = state_dir / "generated_tests.json"
@@ -355,6 +389,7 @@ class WPTGenEngine:
             WorkflowPhase.REQUIREMENTS_EXTRACTION,
             WorkflowPhase.RELATED_TESTS,
             WorkflowPhase.COVERAGE_AUDIT,
+            WorkflowPhase.PLANNING,
             WorkflowPhase.GENERATION,
         ]
 
@@ -478,6 +513,7 @@ class WPTGenEngine:
             if not audit_response:
                 raise WorkflowError("Phase 3: Coverage Audit failed.")
             context.audit_response = audit_response
+            context.test_plan = {}
             self._build_test_suggestions(context)
             self._save_resume_state(context)
             self._save_phase_artifacts(context, WorkflowPhase.COVERAGE_AUDIT)
@@ -523,6 +559,18 @@ class WPTGenEngine:
                     "Please install the full `wpt-gen` package instead of "
                     "`wpt-gen-lib`."
                 )
+
+            # The test files to write. A saved plan is made again if it was
+            # for other suggestions or another output directory.
+            if context.test_suggestions and (
+                should_run(WorkflowPhase.PLANNING, bool(context.test_plan))
+                or not plan_is_current(context, self.config)
+            ):
+                context.test_plan = await run_test_planning(
+                    context, self.config, self.llm, self.ui, self.jinja_env
+                )
+                self._save_resume_state(context)
+                self._save_phase_artifacts(context, WorkflowPhase.PLANNING)
 
             generated_tests = await run_test_generation(
                 context, self.config, self.llm, self.ui, self.jinja_env
