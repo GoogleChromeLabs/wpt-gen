@@ -49,3 +49,20 @@ def test_coverage_audit_system_template_brief_rendering() -> None:
     assert "<pre_conditions>" in rendered_full
     assert "<steps>" in rendered_full
     assert "<expected_result>" in rendered_full
+
+
+def test_requirements_extraction_system_templates_ask_for_spec_quote() -> None:
+    """Verifies that every requirements extraction prompt asks for a verbatim
+    spec quote on each requirement.
+    """
+    env = Environment(loader=FileSystemLoader(str(_TEMPLATE_DIR)))
+    for name in (
+        "requirements_extraction_system.jinja",
+        "requirements_extraction_categorized_system.jinja",
+        "requirements_extraction_iterative_system.jinja",
+    ):
+        rendered = env.get_template(name).render(
+            category_name="Existence", category_description="D"
+        )
+        assert "**Verbatim Spec Quote:**" in rendered, name
+        assert "<spec_quote>" in rendered, name

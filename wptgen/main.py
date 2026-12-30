@@ -50,7 +50,6 @@ from wptgen.context import (
 )
 from wptgen.engine import WPTGenEngine
 from wptgen.llm import LLMTimeoutError
-from wptgen.metadata import update_web_features_yml
 from wptgen.models import (
     BrowserChannel,
     BrowserType,
@@ -136,8 +135,6 @@ app = typer.Typer(
 
 def _check_workflow_flags(
     ui: UIProvider,
-    wf_yml_update: bool,
-    output_dir: Path | None,
     use_lightweight: bool,
     use_reasoning: bool,
     yes_cache: bool,
@@ -149,8 +146,6 @@ def _check_workflow_flags(
 
     Args:
         ui: The UI provider for reporting errors.
-        wf_yml_update: Whether to update WEB_FEATURES.yml.
-        output_dir: Target directory for generated tests.
         use_lightweight: Whether lightweight model is requested.
         use_reasoning: Whether reasoning model is requested.
         yes_cache: Whether to force cache use.
@@ -161,10 +156,6 @@ def _check_workflow_flags(
     Raises:
         typer.Exit: If flag combinations are invalid.
     """
-    if wf_yml_update and not output_dir:
-        ui.error("--output-dir is required when using --wf-yml-update.")
-        raise typer.Exit(code=1)
-
     if use_lightweight and use_reasoning:
         ui.error("Cannot use both --use-lightweight and --use-reasoning.")
         raise typer.Exit(code=1)
@@ -233,9 +224,9 @@ def _workflow_error_handler(ui: UIProvider) -> Generator[None, None, None]:
         # Catch configuration errors (like missing API keys) and exit gracefully
         ui.error(f"Configuration Error: {str(e)}")
         raise typer.Exit(code=1) from e
-    except WorkflowError:
+    except WorkflowError as e:
         ui.print()
-        ui.error("Workflow completed with errors.")
+        ui.error(f"Workflow completed with errors: {e}")
         raise typer.Exit(code=1) from None
     except Exception as e:
         # Catch unexpected runtime errors
@@ -247,8 +238,6 @@ def _execute_workflow(
     ui: UIProvider,
     feature_id: str,
     config: Any,
-    wf_yml_update: bool,
-    output_dir: Path | None,
     is_audit: bool = False,
     disable_directory_inference: bool = False,
 ) -> None:
@@ -258,8 +247,6 @@ def _execute_workflow(
         ui: The UI provider for the workflow.
         feature_id: The ID of the web feature.
         config: Resolved configuration object.
-        wf_yml_update: Whether to update WEB_FEATURES.yml.
-        output_dir: Directory to save tests.
         is_audit: Whether this is a suggestions-only audit run.
         disable_directory_inference: Whether to skip directory inference.
     """
@@ -271,7 +258,7 @@ def _execute_workflow(
 
     # Execute the workflow
     try:
-        context = engine.run_workflow(
+        engine.run_workflow(
             feature_id,
             disable_directory_inference=disable_directory_inference,
         )
@@ -283,16 +270,20 @@ def _execute_workflow(
         ui.print()
         ui.success("Audit completed successfully! Test suggestions generated.")
     else:
-        target_dir = output_dir or (
-            Path(config.output_dir) if config.output_dir else None
-        )
-        if wf_yml_update and target_dir and context and context.generated_tests:
-            generated_paths = [path for path, _, _ in context.generated_tests]
-            update_web_features_yml(target_dir, feature_id, generated_paths)
-            ui.success(f"Updated WEB_FEATURES.yml for {feature_id}")
-
         ui.print()
         ui.success("Workflow completed successfully!")
+        report = engine.mapping_report
+        if report and report.problems:
+            ui.warning(
+                "The tests were generated, but their web-features mapping "
+                "needs attention:"
+            )
+            for problem in report.problems:
+                ui.warning(f"  {problem}")
+            ui.warning(
+                f"See {engine.mapping_report_path()}. To retry the mapping "
+                f"alone, run `wpt-gen generate {feature_id} --resume`."
+            )
 
 
 @app.command()
@@ -341,10 +332,14 @@ def generate(
     wf_yml_update: Annotated[
         bool,
         typer.Option(
-            "--wf-yml-update",
-            help="Update WEB_FEATURES.yml with generated tests.",
+            "--wf-yml-update/--no-wf-yml-update",
+            help=(
+                "Map each generated test to the feature in its directory's "
+                "WEB_FEATURES.yml, then rebuild WPT's web-features manifest "
+                "to check it (on by default)."
+            ),
         ),
-    ] = False,
+    ] = True,
     config_path: Annotated[
         str,
         typer.Option(
@@ -372,7 +367,8 @@ def generate(
             "--yes-tests",
             help=(
                 "Automatically confirm and generate all proposed test "
-                "suggestions without prompting."
+                "suggestions, and write their WEB_FEATURES.yml mappings, "
+                "without prompting."
             ),
         ),
     ] = False,
@@ -519,6 +515,17 @@ def generate(
             ),
         ),
     ] = False,
+    web_features_ref: Annotated[
+        str | None,
+        typer.Option(
+            "--web-features-ref",
+            help=(
+                "Git ref (commit, tag, or branch) of "
+                "web-platform-dx/web-features to read feature data from. "
+                "Defaults to the config value, or 'main'."
+            ),
+        ),
+    ] = None,
     single_prompt_requirements: Annotated[
         bool,
         typer.Option(
@@ -557,6 +564,16 @@ def generate(
             help=(
                 "Save LLM interaction traces to the .wptgen/traces/ "
                 "directory."
+            ),
+        ),
+    ] = False,
+    rebuild_manifest: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild-manifest",
+            help=(
+                "Ignore the cached WPT web-features manifest for the "
+                "checkout's current state and build it again."
             ),
         ),
     ] = False,
@@ -610,8 +627,6 @@ def generate(
     _print_workflow_banner(ui, feature_id)
     _check_workflow_flags(
         ui=ui,
-        wf_yml_update=wf_yml_update,
-        output_dir=output_dir,
         use_lightweight=use_lightweight,
         use_reasoning=use_reasoning,
         yes_cache=yes_cache,
@@ -662,11 +677,13 @@ def generate(
             detailed_requirements_override=detailed_requirements,
             include_mdn_docs_override=include_mdn_docs,
             draft_override=draft,
+            web_features_ref_override=web_features_ref,
             single_prompt_requirements_override=single_prompt_requirements,
             use_lightweight_override=use_lightweight,
             use_reasoning_override=use_reasoning,
             tentative_override=tentative,
             save_traces_override=save_traces,
+            rebuild_manifest_override=rebuild_manifest,
             audit_partition_size_override=audit_partition_size,
             max_parallel_requests_override=max_parallel_requests,
             temperature_override=temperature,
@@ -674,13 +691,12 @@ def generate(
             run_on_browser_override=run_on_browser,
             run_on_channel_override=run_on_channel,
         )
+        config.map_web_features = wf_yml_update
 
         _execute_workflow(
             ui=ui,
             feature_id=feature_id,
             config=config,
-            wf_yml_update=wf_yml_update,
-            output_dir=output_dir,
             is_audit=False,
             disable_directory_inference=True,
         )
@@ -793,13 +809,6 @@ def generate_single(
                 [u.strip() for u in spec_urls.split(",")] if spec_urls else []
             )
 
-        if not spec_urls_list and feature_id:
-            feature_data = fetch_feature_yaml(feature_id)
-            if feature_data:
-                metadata = extract_feature_metadata(feature_data)
-                if metadata.specs:
-                    spec_urls_list = metadata.specs
-
         config = load_config(
             config_path=config_path,
             provider_override=provider,
@@ -808,8 +817,20 @@ def generate_single(
             require_api_key=True,
         )
 
+        if not spec_urls_list and feature_id:
+            feature_data = fetch_feature_yaml(
+                feature_id, ref=config.web_features_ref
+            )
+            if feature_data:
+                metadata = extract_feature_metadata(feature_data)
+                if metadata.specs:
+                    spec_urls_list = metadata.specs
+                    config.spec_urls = spec_urls_list
+
         if output_dir:
             config.output_dir = str(output_dir)
+        # Direct generation has no mapping phase.
+        config.map_web_features = False
 
         _print_run_config(ui, config)
 
@@ -817,7 +838,8 @@ def generate_single(
         ui.warning(
             "Running in direct generation mode. Context "
             "assembly and duplicate test detection are disabled. The "
-            "generated test may be redundant or less accurate."
+            "generated test may be redundant or less accurate, and isn't "
+            "mapped in WEB_FEATURES.yml."
         )
 
         engine = WPTGenEngine(config=config, ui=ui)
@@ -1119,6 +1141,16 @@ def chromestatus_command(
             ),
         ),
     ] = False,
+    rebuild_manifest: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild-manifest",
+            help=(
+                "Ignore the cached WPT web-features manifest for the "
+                "checkout's current state and build it again."
+            ),
+        ),
+    ] = False,
     suggestions_only: Annotated[
         bool,
         typer.Option(
@@ -1194,6 +1226,7 @@ def chromestatus_command(
             include_thoughts_override=include_thoughts,
             tentative_override=False,
             save_traces_override=save_traces,
+            rebuild_manifest_override=rebuild_manifest,
             max_parallel_requests_override=None,
             run_on_browser_override=None,
             run_on_channel_override=None,
@@ -1299,7 +1332,18 @@ def doctor_command(
                     ui.error(f"{name} program not found: {command[0]}")
                     success = False
 
-            if not (commands.test_command and commands.lint_command):
+            # The web-features manifest is built with ./wpt, or with the
+            # tools in wpt_tools_path. Unset commands use ./wpt too.
+            if config.wpt_tools_path:
+                tools = Path(config.wpt_tools_path)
+                if (tools / "tools" / "web_features" / "manifest.py").is_file():
+                    ui.success(f"WPT tools found: {tools}")
+                else:
+                    ui.error(f"WPT tools not found in {tools}")
+                    success = False
+            if not config.wpt_tools_path or not (
+                commands.test_command and commands.lint_command
+            ):
                 wpt_exec = wpt_path / "wpt"
                 if wpt_exec.exists() and os.access(wpt_exec, os.X_OK):
                     ui.success("WPT executable (./wpt) is runnable.")
@@ -1308,6 +1352,13 @@ def doctor_command(
                         "WPT executable (./wpt) is missing or not executable."
                     )
                     success = False
+
+            python = config.python_command[0]
+            if _find_program(python, None):
+                ui.success(f"python_command program found: {python}")
+            else:
+                ui.error(f"python_command program not found: {python}")
+                success = False
         else:
             ui.error(f"WPT directory not found: {wpt_path}")
             success = False
@@ -1621,13 +1672,6 @@ def audit(
             dir_okay=True,
         ),
     ] = None,
-    wf_yml_update: Annotated[
-        bool,
-        typer.Option(
-            "--wf-yml-update",
-            help="Update WEB_FEATURES.yml with generated tests.",
-        ),
-    ] = False,
     config_path: Annotated[
         str,
         typer.Option(
@@ -1815,6 +1859,16 @@ def audit(
             ),
         ),
     ] = False,
+    rebuild_manifest: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild-manifest",
+            help=(
+                "Ignore the cached WPT web-features manifest for the "
+                "checkout's current state and build it again."
+            ),
+        ),
+    ] = False,
     audit_partition_size: Annotated[
         int | None,
         typer.Option(
@@ -1867,8 +1921,6 @@ def audit(
     _print_workflow_banner(ui, feature_id)
     _check_workflow_flags(
         ui=ui,
-        wf_yml_update=wf_yml_update,
-        output_dir=output_dir,
         use_lightweight=use_lightweight,
         use_reasoning=use_reasoning,
         yes_cache=yes_cache,
@@ -1924,6 +1976,7 @@ def audit(
             use_reasoning_override=use_reasoning,
             tentative_override=False,
             save_traces_override=save_traces,
+            rebuild_manifest_override=rebuild_manifest,
             audit_partition_size_override=audit_partition_size,
             max_parallel_requests_override=max_parallel_requests,
             temperature_override=temperature,
@@ -1936,8 +1989,6 @@ def audit(
             ui=ui,
             feature_id=feature_id,
             config=config,
-            wf_yml_update=wf_yml_update,
-            output_dir=output_dir,
             is_audit=True,
         )
 
