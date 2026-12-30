@@ -25,6 +25,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +41,15 @@ CLOUDBUILD_PATH = REPO_ROOT / "cloudbuild.yaml"
 
 FULL_SHA = re.compile(r"\b[0-9a-f]{40}\b")
 
+# On Windows, `bash` can be the WSL launcher, which fails without a distro.
+needs_bash = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="needs bash",
+)
+
 
 def _load(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -73,8 +80,8 @@ def test_rule_ids_are_unique() -> None:
 
 
 def test_no_other_copies_of_the_pin() -> None:
-    assert not FULL_SHA.search(UPSTREAM_PATH.read_text())
-    assert not FULL_SHA.search(CLOUDBUILD_PATH.read_text())
+    assert not FULL_SHA.search(UPSTREAM_PATH.read_text(encoding="utf-8"))
+    assert not FULL_SHA.search(CLOUDBUILD_PATH.read_text(encoding="utf-8"))
     assert _load(CLOUDBUILD_PATH)["substitutions"]["_WPT_PIN"] == ""
 
 
@@ -108,7 +115,7 @@ def _run_clone(
     )
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@needs_bash
 def test_cloudbuild_checks_out_the_manifest_pin(tmp_path: Path) -> None:
     result = _run_clone(tmp_path, wpt_pin="")
     assert result.returncode == 0, result.stderr
@@ -119,7 +126,7 @@ def test_cloudbuild_checks_out_the_manifest_pin(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@needs_bash
 def test_cloudbuild_rejects_a_malformed_pin_override(tmp_path: Path) -> None:
     result = _run_clone(tmp_path, wpt_pin="main")
     assert result.returncode == 1
