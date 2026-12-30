@@ -14,6 +14,8 @@
 
 """Tests for report_render.py."""
 
+import pytest
+
 from wptgen.phases.report_render import (
     MarkdownReportRenderer,
     RequirementAudit,
@@ -58,6 +60,25 @@ def test_parse_audit_worksheet_basic() -> None:
     assert results[2].text == "Spec requirement 3"
     assert results[2].status == "COVERED"
     assert results[2].tests == ["test2.html", "test3.html"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "- R1: Req text -> [COVERED by a.html]",
+        "**R1**: Req text -> [COVERED by a.html]",
+        "**R1:** Req text -> [COVERED by a.html] (partly)",
+        "R1: Req\ntext\n-> [COVERED by a.html]",
+    ],
+)
+def test_parse_audit_worksheet_row_variants(row: str) -> None:
+    """Small formatting differences don't lose a row."""
+    results = parse_audit_worksheet(f"{row}\nR2: Other -> [UNCOVERED]")
+
+    assert [(r.id, r.text, r.status, r.tests) for r in results] == [
+        ("R1", "Req text", "COVERED", ["a.html"]),
+        ("R2", "Other", "UNCOVERED", []),
+    ]
 
 
 def test_parse_audit_worksheet_uncategorized() -> None:

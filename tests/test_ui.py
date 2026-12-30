@@ -15,12 +15,14 @@
 """Tests for ui.py."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
 from wptgen.models import FeatureMetadata
+from wptgen.phases.report_render import RequirementAudit
 from wptgen.ui import RichUIProvider
 
 
@@ -210,7 +212,7 @@ def test_report_audit_worksheet(
     ui: RichUIProvider, mock_console: MagicMock
 ) -> None:
     """Test report_audit_worksheet semantic method."""
-    ui.report_audit_worksheet("R1: Req -> [UNCOVERED]")
+    ui.report_audit_worksheet([RequirementAudit("R1", "C", "Req", "UNCOVERED")])
     # Table + Print newline
     assert mock_console.print.call_count == 2
 
@@ -218,9 +220,12 @@ def test_report_audit_worksheet(
 def test_report_test_suggestion(
     ui: RichUIProvider, mock_console: MagicMock
 ) -> None:
-    """Test report_test_suggestion semantic method."""
-    ui.report_test_suggestion(1, "Title", "Desc", "Type")
+    """Test report_test_suggestion semantic method. Brackets in the text are
+    shown, not read as markup."""
+    ui.report_test_suggestion(1, "Title", "Expects [a, b].", "Type")
     mock_console.print.assert_called_once()
+    panel = mock_console.print.call_args.args[0]
+    assert "\\[a, b]" in panel.renderable
 
 
 def test_report_generation_summary(
@@ -230,6 +235,38 @@ def test_report_generation_summary(
     ui.report_generation_summary([(Path("p"), "c", "s")])
     # Newline + Table + Breakdown Title + Breakdown Item + Success message
     assert mock_console.print.call_count == 5
+
+
+def test_report_generation_summary_needs_review(
+    ui: RichUIProvider, mock_console: MagicMock
+) -> None:
+    """Flagged tests are listed with the agent's reasons."""
+    failed: dict[str, Any] = {
+        "final": {"status": "fail"},
+        "known_failures": [{"subtest": "s1", "reason": "no support"}],
+    }
+    linted: dict[str, Any] = {
+        "final": {"status": "pass"},
+        "lint": {"wpt_lint": {"status": "findings"}},
+    }
+    ui.report_generation_summary(
+        [(Path("/wpt/a.html"), "c", "s"), (Path("/wpt/b.html"), "c", "s")],
+        {
+            "/wpt/a.html": {"final": {"status": "pass"}},
+            "/wpt/b.html": failed,
+            "/wpt/c.html": linted,
+        },
+        ["d.html"],
+    )
+    printed = [
+        str(c.args[0]) for c in mock_console.print.call_args_list if c.args
+    ]
+    assert printed[-3:] == [
+        "  - b.html: assertions failed; the agent blames the browser for "
+        "s1 (no support)",
+        "  - c.html: wpt lint has findings",
+        "  - No files reported for: d.html",
+    ]
 
 
 def test_report_findings_summary(
@@ -364,7 +401,9 @@ def test_report_token_usage_auto_confirm(
 def test_report_audit_worksheet_covered(
     ui: RichUIProvider, mock_console: MagicMock
 ) -> None:
-    ui.report_audit_worksheet("R1: Req -> [COVERED by file.html]")
+    ui.report_audit_worksheet(
+        [RequirementAudit("R1", "C", "Req", "COVERED", ["file.html"])]
+    )
     assert mock_console.print.call_count == 2
 
 

@@ -46,6 +46,9 @@ MULTI_FILE_RE = re.compile(
     r"\[FILE_(\d+):\s*(.*?)\](.*?)\[/FILE_\1\]", re.DOTALL
 )
 
+# Entries of a directory listed in a prompt.
+MAX_LISTING_ENTRIES = 200
+
 # Maximum delay between retries in seconds
 MAX_DELAY = 60.0
 
@@ -451,6 +454,23 @@ def get_recent_test_files(
     return files
 
 
+def directory_listing(wpt_root: Path, directory: str | None) -> str | None:
+    """A directory's entries, one per line, directories with a `/`. None if
+    it isn't a directory in the checkout."""
+    if not directory:
+        return None
+    target = (wpt_root / directory).resolve()
+    if not target.is_relative_to(wpt_root.resolve()) or not target.is_dir():
+        return None
+    names = sorted(
+        e.name + ("/" if e.is_dir() else "") for e in target.iterdir()
+    )
+    if len(names) > MAX_LISTING_ENTRIES:
+        rest = len(names) - MAX_LISTING_ENTRIES
+        names = names[:MAX_LISTING_ENTRIES] + [f"... and {rest} more"]
+    return "\n".join(names)
+
+
 def determine_output_directory(
     context: WorkflowContext, config: Config, ui: UIProvider
 ) -> str:
@@ -466,10 +486,13 @@ def determine_output_directory(
 
     wpt_path = Path(config.wpt_path).resolve()
 
-    # 1. Infer from existing tests
+    # 1. Infer from existing tests. A resumed run can also have related tests,
+    # which aren't mapped to the feature.
     if context.wpt_context and context.wpt_context.test_contents:
         dirs = [
-            Path(p).parent for p in context.wpt_context.test_contents.keys()
+            Path(p).parent
+            for p in context.wpt_context.test_contents
+            if p not in context.wpt_context.related_tests
         ]
         if dirs:
             most_common = Counter(dirs).most_common(1)[0][0]

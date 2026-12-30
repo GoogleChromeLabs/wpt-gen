@@ -21,6 +21,7 @@ import re
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from wptgen.config import WptCommands, expand_command
 from wptgen.context import fetch_and_extract_text, find_feature_tests
 from wptgen.lint_ext import check_file as run_lint_ext_checks
 from wptgen.ui import UIProvider
+from wptgen.web_features_manifest import WebFeaturesManifestError
 
 BINARY_EXTENSIONS = {
     ".png",
@@ -231,6 +233,324 @@ def _validate_safe_path(target_path: Path, wpt_root: Path) -> Path:
     return resolved_target
 
 
+@dataclass
+class RunLog:
+    """The test runs and lints started through the agent's tools.
+
+    `changes` counts the file changes made through the tools so far. Each run
+    and lint records the count when it started, so one is known to match the
+    files on disk if nothing changed after it.
+    """
+
+    runs: list[dict[str, Any]] = field(default_factory=list)
+    lints: list[dict[str, Any]] = field(default_factory=list)
+    changes: int = 0
+
+
+def _read_run_results(
+    log_path: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Reads the run info and each test's results from a raw log.
+
+    A test that ran more than once has a result for each run.
+    """
+    run_info: dict[str, Any] = {}
+    results: list[dict[str, Any]] = []
+    latest: dict[str, dict[str, Any]] = {}
+    with open(log_path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            action = event.get("action")
+            if action == "suite_start":
+                run_info = event.get("run_info") or {}
+            test_id = event.get("test")
+            if not test_id or action not in (
+                "test_start",
+                "test_status",
+                "test_end",
+            ):
+                continue
+            if action == "test_start" or test_id not in latest:
+                latest[test_id] = {
+                    "test": test_id,
+                    "status": None,
+                    "message": None,
+                    "subtests": [],
+                }
+                results.append(latest[test_id])
+            outcome = {
+                "status": event.get("status"),
+                "message": event.get("message"),
+            }
+            if action == "test_status":
+                latest[test_id]["subtests"].append(
+                    {"name": event.get("subtest"), **outcome}
+                )
+            elif action == "test_end":
+                latest[test_id].update(outcome)
+    return run_info, results
+
+
+def run_test_file(
+    wpt_path: Path,
+    rel_path: str,
+    browser: str,
+    channel: str,
+    ui: UIProvider,
+    commands: WptCommands,
+    headless: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Runs one test file with `./wpt run` or the configured test command.
+
+    Args:
+        wpt_path: The root directory of the WPT repository.
+        rel_path: The test's path from the repository root.
+        browser: The browser to use for testing.
+        channel: The browser channel.
+        ui: The UIProvider instance for printing output to the terminal.
+        commands: The configured test command and timeout, if any.
+        headless: Set False to run tests with a visible browser UI.
+
+    Returns:
+        The result for the agent (`status`, failing tests and logs), and a
+        record of the run: the browser and its version, the overall status
+        (`pass`, `fail` for failed assertions, or `error`), each test's and
+        subtest's result, and how long it took.
+    """
+    # A configured command picks its own browser, so only its log says which.
+    record: dict[str, Any] = {
+        "path": rel_path,
+        "browser": None if commands.test_command else browser,
+        "channel": None if commands.test_command else channel,
+        "browser_version": None,
+        "status": "error",
+        "results": [],
+    }
+    start = time.monotonic()
+    result = _run_test_command(
+        wpt_path, rel_path, browser, channel, ui, commands, headless, record
+    )
+    record["duration"] = round(time.monotonic() - start, 1)
+    if result["status"] == "error":
+        record["error"] = result["error"]
+    return result, record
+
+
+def _run_test_command(
+    wpt_path: Path,
+    rel_path: str,
+    browser: str,
+    channel: str,
+    ui: UIProvider,
+    commands: WptCommands,
+    headless: bool,
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    """Runs the test for `run_test_file`, and adds what its raw log says to
+    `record`."""
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
+        log_path = f.name
+
+    try:
+        if commands.test_command:
+            cmd = expand_command(
+                commands.test_command,
+                {
+                    **_command_values(wpt_path, rel_path),
+                    "log_path": log_path,
+                },
+            )
+            cwd = commands.cwd
+        else:
+            # Nobody sees a prompt to install a missing WebDriver,
+            # so --yes installs it.
+            cmd = [
+                "./wpt",
+                "run",
+                "--yes",
+                "--channel",
+                channel,
+            ]
+            if headless:
+                cmd.append("--headless")
+            cmd.extend(
+                [
+                    "--log-raw",
+                    log_path,
+                    browser,
+                    f"./{rel_path}",
+                ]
+            )
+            cwd = str(wpt_path)
+
+        try:
+            result = subprocess.run(
+                cmd,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=commands.test_timeout,
+            )
+        except subprocess.TimeoutExpired as e:
+            partial_stdout = (
+                e.stdout.decode("utf-8")
+                if isinstance(e.stdout, bytes)
+                else (e.stdout or "")
+            )
+            partial_stderr = (
+                e.stderr.decode("utf-8")
+                if isinstance(e.stderr, bytes)
+                else (e.stderr or "")
+            )
+            if partial_stdout:
+                ui.stream_text(partial_stdout)
+            if partial_stderr:
+                ui.stream_text(partial_stderr)
+            output_log = f"{partial_stdout}\n{partial_stderr}".strip()
+            return {
+                "status": "error",
+                "error": f"Command timed out after {e.timeout} s.",
+                "output": output_log,
+            }
+
+        if result.stdout:
+            ui.stream_text(result.stdout)
+        if result.stderr:
+            ui.stream_text(result.stderr)
+
+        output_log = f"{result.stdout}\n{result.stderr}".strip()
+
+        # The exit code only shows whether the runner crashed.
+        status = _log_status(log_path)
+        run_info, record["results"] = _read_run_results(log_path)
+        record["browser"] = record["browser"] or run_info.get("product")
+        record["channel"] = record["channel"] or run_info.get("browser_channel")
+        record["browser_version"] = run_info.get("browser_version")
+        if status in ("pass", "fail"):
+            record["status"] = status
+        if status == "skip":
+            return {
+                "status": "error",
+                "error": "The runner skipped the test, so it " "didn't run.",
+                "output": output_log,
+            }
+        # Runners exit non-zero when no test ran, so a clean exit with
+        # no results in the log means the log wasn't written.
+        if status is None and result.returncode == 0:
+            error = "The runner exited 0, but its raw log has no test "
+            error += "results."
+            if commands.test_command:
+                error += (
+                    " Check that test_command passes {log_path} to the "
+                    "runner's raw-log option, such as "
+                    "--log-raw={log_path}."
+                )
+            return {
+                "status": "error",
+                "error": error,
+                "output": output_log,
+            }
+        if status == "pass":
+            return {
+                "status": "success",
+                "message": "All assertions passed.",
+                "output": output_log,
+            }
+
+        failing_tests = _parse_test_results(log_path)
+
+        if not failing_tests:
+            return {
+                "status": "error",
+                "error": "Test runner crashed or failed. See output.",
+                "output": output_log,
+            }
+
+        return {
+            "status": "failed",
+            "failing_tests": failing_tests,
+            "output": output_log,
+        }
+    finally:
+        if os.path.exists(log_path):
+            os.remove(log_path)
+
+
+def lint_file(
+    wpt_path: Path, rel_path: str, commands: WptCommands
+) -> dict[str, Any]:
+    """Runs `./wpt lint` or the configured lint command on one file.
+
+    Returns:
+        `status` `success`; `failed` with the linter's `lint_output`; or
+        `error` if it timed out.
+    """
+    if commands.lint_command:
+        cmd = expand_command(
+            commands.lint_command, _command_values(wpt_path, rel_path)
+        )
+        cwd = commands.cwd
+    else:
+        cmd = ["./wpt", "lint", f"./{rel_path}"]
+        cwd = str(wpt_path)
+
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=commands.lint_timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        return {
+            "status": "error",
+            "error": f"Command timed out after {e.timeout} seconds.",
+        }
+
+    if result.returncode == 0:
+        return {"status": "success", "message": "No lint errors found."}
+    else:
+        # Provide raw output with linter error details
+        return {
+            "status": "failed",
+            "lint_output": result.stdout.strip() + "\n" + result.stderr.strip(),
+        }
+
+
+def lint_ext_file(target: Path) -> dict[str, Any]:
+    """Runs wpt-gen's linter extension on one file.
+
+    Returns:
+        `status` `success`, or `failed` with a `findings` list of
+        `{rule_id, description, path, line}` objects.
+    """
+    errors = run_lint_ext_checks(str(target))
+    if not errors:
+        return {
+            "status": "success",
+            "message": "No linter-extension findings.",
+        }
+    return {
+        "status": "failed",
+        "findings": [
+            {
+                "rule_id": rule_id,
+                "description": description,
+                "path": path,
+                "line": line_no,
+            }
+            for (rule_id, description, path, line_no) in errors
+        ],
+    }
+
+
 def create_agent_tools(
     wpt_path: Path,
     ui: UIProvider,
@@ -239,6 +559,8 @@ def create_agent_tools(
     include_run_tool: bool = True,
     omit_search_feature_tests: bool = False,
     commands: WptCommands | None = None,
+    web_features_manifest_path: str | Path | None = None,
+    run_log: RunLog | None = None,
 ) -> list[FunctionTool]:
     """Creates a suite of strictly validated tools for the ADK agent.
 
@@ -252,7 +574,10 @@ def create_agent_tools(
         browser: The browser to use for testing.
         channel: The browser channel.
         include_run_tool: Whether to include the run_wpt_test tool.
+        omit_search_feature_tests: Whether to leave out search_feature_tests.
         commands: The configured test and lint commands and timeouts, if any.
+        web_features_manifest_path: The manifest search_feature_tests reads.
+        run_log: Where the tools record test runs, lints and file changes.
 
     Returns:
         A list of ADK `FunctionTool` objects.
@@ -261,6 +586,8 @@ def create_agent_tools(
     # even when the config gives a relative `wpt_path`.
     wpt_path = wpt_path.resolve()
     commands = commands or WptCommands()
+    if run_log is None:
+        run_log = RunLog()
 
     def read_file(
         file_path: str,
@@ -351,6 +678,7 @@ def create_agent_tools(
 
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
+            run_log.changes += 1
             return {"status": "success"}
         except (OSError, ValueError) as e:
             return {"status": "error", "error": str(e)}
@@ -460,6 +788,7 @@ def create_agent_tools(
             import shutil
 
             shutil.rmtree(target)
+            run_log.changes += 1
             return {"status": "success"}
         except (OSError, ValueError) as e:
             return {"status": "error", "error": str(e)}
@@ -481,6 +810,7 @@ def create_agent_tools(
                     "error": f"File not found: {file_path}",
                 }
             target.unlink()
+            run_log.changes += 1
             return {"status": "success"}
         except (OSError, ValueError) as e:
             return {"status": "error", "error": str(e)}
@@ -509,6 +839,7 @@ def create_agent_tools(
             import shutil
 
             shutil.move(source, destination)
+            run_log.changes += 1
             return {"status": "success"}
         except (OSError, ValueError) as e:
             return {"status": "error", "error": str(e)}
@@ -532,39 +863,16 @@ def create_agent_tools(
 
             rel_path = target.relative_to(wpt_path).as_posix()
 
-            if commands.lint_command:
-                cmd = expand_command(
-                    commands.lint_command, _command_values(wpt_path, rel_path)
-                )
-                cwd = commands.cwd
-            else:
-                cmd = ["./wpt", "lint", f"./{rel_path}"]
-                cwd = str(wpt_path)
-
-            try:
-                result = subprocess.run(
-                    cmd,
-                    cwd=cwd,
-                    capture_output=True,
-                    text=True,
-                    timeout=commands.lint_timeout,
-                )
-            except subprocess.TimeoutExpired as e:
-                return {
-                    "status": "error",
-                    "error": f"Command timed out after {e.timeout} seconds.",
+            result = lint_file(wpt_path, rel_path, commands)
+            run_log.lints.append(
+                {
+                    "path": rel_path,
+                    "tool": "wpt_lint",
+                    "result": result,
+                    "changes": run_log.changes,
                 }
-
-            if result.returncode == 0:
-                return {"status": "success", "message": "No lint errors found."}
-            else:
-                # Provide raw output with linter error details
-                return {
-                    "status": "failed",
-                    "lint_output": result.stdout.strip()
-                    + "\n"
-                    + result.stderr.strip(),
-                }
+            )
+            return result
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             return {"status": "error", "error": str(e)}
 
@@ -589,24 +897,16 @@ def create_agent_tools(
                     "error": f"File not found: {file_path}",
                 }
 
-            errors = run_lint_ext_checks(str(target))
-            if not errors:
-                return {
-                    "status": "success",
-                    "message": "No linter-extension findings.",
+            result = lint_ext_file(target)
+            run_log.lints.append(
+                {
+                    "path": target.relative_to(wpt_path).as_posix(),
+                    "tool": "lint_ext",
+                    "result": result,
+                    "changes": run_log.changes,
                 }
-            return {
-                "status": "failed",
-                "findings": [
-                    {
-                        "rule_id": rule_id,
-                        "description": description,
-                        "path": path,
-                        "line": line_no,
-                    }
-                    for (rule_id, description, path, line_no) in errors
-                ],
-            }
+            )
+            return result
         except (OSError, ValueError) as e:
             return {"status": "error", "error": str(e)}
 
@@ -630,125 +930,15 @@ def create_agent_tools(
 
             rel_path = target.relative_to(wpt_path).as_posix()
 
-            with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
-                log_path = f.name
-
-            try:
-                if commands.test_command:
-                    cmd = expand_command(
-                        commands.test_command,
-                        {
-                            **_command_values(wpt_path, rel_path),
-                            "log_path": log_path,
-                        },
-                    )
-                    cwd = commands.cwd
-                else:
-                    cmd = [
-                        "./wpt",
-                        "run",
-                        "--channel",
-                        channel,
-                    ]
-                    if headless:
-                        cmd.append("--headless")
-                    cmd.extend(
-                        [
-                            "--log-raw",
-                            log_path,
-                            browser,
-                            f"./{rel_path}",
-                        ]
-                    )
-                    cwd = str(wpt_path)
-
-                try:
-                    result = subprocess.run(
-                        cmd,
-                        cwd=cwd,
-                        capture_output=True,
-                        text=True,
-                        timeout=commands.test_timeout,
-                    )
-                except subprocess.TimeoutExpired as e:
-                    partial_stdout = (
-                        e.stdout.decode("utf-8")
-                        if isinstance(e.stdout, bytes)
-                        else (e.stdout or "")
-                    )
-                    partial_stderr = (
-                        e.stderr.decode("utf-8")
-                        if isinstance(e.stderr, bytes)
-                        else (e.stderr or "")
-                    )
-                    if partial_stdout:
-                        ui.stream_text(partial_stdout)
-                    if partial_stderr:
-                        ui.stream_text(partial_stderr)
-                    output_log = f"{partial_stdout}\n{partial_stderr}".strip()
-                    return {
-                        "status": "error",
-                        "error": f"Command timed out after {e.timeout} s.",
-                        "output": output_log,
-                    }
-
-                if result.stdout:
-                    ui.stream_text(result.stdout)
-                if result.stderr:
-                    ui.stream_text(result.stderr)
-
-                output_log = f"{result.stdout}\n{result.stderr}".strip()
-
-                # The exit code only shows whether the runner crashed.
-                status = _log_status(log_path)
-                if status == "skip":
-                    return {
-                        "status": "error",
-                        "error": "The runner skipped the test, so it "
-                        "didn't run.",
-                        "output": output_log,
-                    }
-                # Runners exit non-zero when no test ran, so a clean exit with
-                # no results in the log means the log wasn't written.
-                if status is None and result.returncode == 0:
-                    error = "The runner exited 0, but its raw log has no test "
-                    error += "results."
-                    if commands.test_command:
-                        error += (
-                            " Check that test_command passes {log_path} to the "
-                            "runner's raw-log option, such as "
-                            "--log-raw={log_path}."
-                        )
-                    return {
-                        "status": "error",
-                        "error": error,
-                        "output": output_log,
-                    }
-                if status == "pass":
-                    return {
-                        "status": "success",
-                        "message": "All assertions passed.",
-                        "output": output_log,
-                    }
-
-                failing_tests = _parse_test_results(log_path)
-
-                if not failing_tests:
-                    return {
-                        "status": "error",
-                        "error": "Test runner crashed or failed. See output.",
-                        "output": output_log,
-                    }
-
-                return {
-                    "status": "failed",
-                    "failing_tests": failing_tests,
-                    "output": output_log,
-                }
-            finally:
-                if os.path.exists(log_path):
-                    os.remove(log_path)
-
+            result, record = run_test_file(
+                wpt_path, rel_path, browser, channel, ui, commands, headless
+            )
+            record["attempt"] = 1 + sum(
+                run["path"] == rel_path for run in run_log.runs
+            )
+            record["changes"] = run_log.changes
+            run_log.runs.append(record)
+            return result
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             return {"status": "error", "error": str(e)}
 
@@ -761,8 +951,15 @@ def create_agent_tools(
         Returns:
             A dictionary with 'status' and matching 'test_files'.
         """
+        if web_features_manifest_path is None:
+            return {
+                "status": "error",
+                "error": "No web-features manifest is available for this run.",
+            }
         try:
-            matches = find_feature_tests(str(wpt_path), feature_id)
+            matches = find_feature_tests(
+                str(wpt_path), feature_id, web_features_manifest_path
+            )
             if matches:
                 # Clean up paths to be relative for the agent's consumption
                 rel_matches = [
@@ -775,7 +972,7 @@ def create_agent_tools(
                 "test_files": [],
                 "message": f"No existing tests found for {feature_id}",
             }
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, WebFeaturesManifestError) as e:
             return {"status": "error", "error": str(e)}
 
     def fetch_spec_content(url: str) -> dict[str, Any]:
@@ -953,6 +1150,7 @@ def create_agent_tools(
                 }
             new_content = content.replace(old_string, new_string)
             target.write_text(new_content, encoding="utf-8")
+            run_log.changes += 1
             return {"status": "success"}
         except (OSError, ValueError) as e:
             return {"status": "error", "error": str(e)}

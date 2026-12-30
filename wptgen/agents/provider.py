@@ -82,6 +82,16 @@ def setup_adk_environment(config: Config, model: str | None = None) -> str:
     return resolved_model
 
 
+def qualify_adk_model(config: Config, model_string: str) -> str:
+    """Return the model string with the provider prefix when required."""
+    provider = config.provider.lower()
+    if provider in ("anthropic", "openai") and not model_string.startswith(
+        f"{provider}/"
+    ):
+        return f"{provider}/{model_string}"
+    return model_string
+
+
 def create_adk_model(config: Config, model_string: str) -> Any:
     """Creates the ADK model instance with configured retry options."""
     if config.provider.lower() in ("gemini", "google"):

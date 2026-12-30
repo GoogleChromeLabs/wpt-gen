@@ -415,7 +415,8 @@ class OpenAIClient(LLMClient):
 class AnthropicClient(LLMClient):
     """Client for interacting with Anthropic's API."""
 
-    DEFAULT_MAX_TOKENS = 8192
+    # The SDK requires streaming above about 21,000.
+    DEFAULT_MAX_TOKENS = 16384
 
     def __init__(
         self,

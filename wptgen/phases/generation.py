@@ -15,8 +15,10 @@
 """Phase 4: Generation - Interactive test selection and agentic generation."""
 
 from pathlib import Path
+from typing import Any
 
 from jinja2 import Environment
+from rich.markup import escape
 from rich.rule import Rule
 
 from wptgen.config import Config
@@ -27,12 +29,11 @@ from wptgen.models import (
     WorkflowContext,
     WorkflowPhase,
 )
+from wptgen.phases.context_assembly import ensure_web_features_manifest
+from wptgen.phases.planning import plan_entry_xml, with_existing_files
+from wptgen.phases.suggestions import audit_rows
 from wptgen.ui import UIProvider
-from wptgen.utils import (
-    extract_xml_tag,
-    get_next_available_root,
-    parse_suggestions,
-)
+from wptgen.utils import extract_xml_tag, get_next_available_root
 
 
 async def run_test_generation(
@@ -44,8 +45,8 @@ async def run_test_generation(
 ) -> list[tuple[Path, str, str]]:
     """Executes the Generation phase.
 
-    Displays test suggestions to the user, gathers approvals, and launches
-    the ADK generation agent for each selected test.
+    Asks the user to approve each planned test file, and launches the ADK
+    generation agent for each approved one.
 
     Args:
       context: The current workflow context.
@@ -66,9 +67,12 @@ async def run_test_generation(
     assert context.audit_response is not None
     assert context.metadata is not None
 
-    # Check for satisfaction status
-    status = extract_xml_tag(context.audit_response, "status")
-    if status and status.strip() == "SATISFIED":
+    rows = audit_rows(context)
+    if not rows:
+        ui.warning("No audit verdicts found for the requirements.")
+        return []
+
+    if not context.test_suggestions:
         ui.success("All identified test requirements have been satisfied.")
         ui.info(
             "No new test suggestions were generated because existing coverage "
@@ -77,32 +81,34 @@ async def run_test_generation(
         return []
 
     # Display the audit worksheet in a formatted table
-    audit_worksheet = extract_xml_tag(context.audit_response, "audit_worksheet")
-    if audit_worksheet:
-        ui.report_audit_worksheet(audit_worksheet)
+    ui.report_audit_worksheet(rows)
 
-    suggestions = parse_suggestions(context.audit_response)
+    ui.success(f"{len(context.test_suggestions)} new test suggestions found!\n")
 
-    if not suggestions:
-        ui.warning(
-            "No valid <test_suggestion> blocks found in the LLM response."
-        )
-        return []
+    for skipped in context.test_plan["skipped"]:
+        req_id, reason = skipped["requirement_id"], skipped["reason"]
+        ui.info(escape(f"No test planned for {req_id}: {reason}"))
 
-    ui.success(f"{len(suggestions)} new test suggestions found!\n")
-
+    suggestions_by_id = {
+        s["requirement_id"]: s for s in context.test_suggestions
+    }
     approved_suggestions_xml = []
-    for i, suggestion in enumerate(suggestions):
-        title = extract_xml_tag(suggestion, "title") or f"Suggestion #{i + 1}"
-        description = (
-            extract_xml_tag(suggestion, "description")
-            or "No description provided."
+    await ensure_web_features_manifest(context, config, ui)
+    entries = with_existing_files(context, config, ui)
+    for i, entry in enumerate(entries):
+        approved = _approve_entry(
+            i + 1, entry, suggestions_by_id, context.feature_id, config, ui
         )
-        test_type = extract_xml_tag(suggestion, "test_type")
-
-        ui.report_test_suggestion(i + 1, title, description, test_type)
-        if config.yes_tests or ui.confirm("Generate this test?"):
-            approved_suggestions_xml.append(suggestion)
+        if approved:
+            approved_suggestions_xml.append(
+                plan_entry_xml(
+                    approved,
+                    context.test_plan["target_directory"],
+                    suggestions_by_id,
+                    context.feature_id,
+                    context.metadata.specs,
+                )
+            )
 
     if not approved_suggestions_xml:
         ui.warning("No tests selected. Exiting.")
@@ -111,6 +117,77 @@ async def run_test_generation(
     return await _generate_adk_loop(
         approved_suggestions_xml, context, config, ui, jinja_env
     )
+
+
+def _approve_entry(
+    number: int,
+    entry: dict[str, Any],
+    suggestions_by_id: dict[str, dict[str, Any]],
+    feature_id: str | None,
+    config: Config,
+    ui: UIProvider,
+) -> dict[str, Any] | None:
+    """Shows a planned test file and asks whether to write it.
+
+    WPT maps whole files to features, so extending a test mapped to another
+    feature is offered as a new file instead.
+
+    Returns:
+      The entry to write, or None if the user declined it.
+    """
+    lines = [
+        req_id + ": " + suggestions_by_id[req_id]["description"]
+        for req_id in entry["covers"]
+    ]
+    if entry["approach"]:
+        lines.append(entry["approach"])
+    for check in entry["also_checks"]:
+        feature, reason = check["feature"], check["reason"]
+        lines.append(f"⚠ This test also checks a rule of {feature}: {reason}")
+    if not entry["extends"]:
+        title = entry["file"] or "New test file"
+        ui.report_test_suggestion(number, title, "\n".join(lines), None)
+        if config.yes_tests or ui.confirm("Generate this test?"):
+            return entry
+        return None
+
+    others = ", ".join(entry["mapped_to"])
+    if others:
+        lines.append(
+            f"⚠ This test is mapped to {others}. WPT maps whole files, so "
+            "extending it would count its other subtests toward "
+            f"{feature_id}, and failures in the new ones against {others}."
+        )
+    title = "Extend " + entry["file"]
+    ui.report_test_suggestion(number, title, "\n".join(lines), None)
+    if not others:
+        if config.yes_tests or ui.confirm("Generate this test?"):
+            return entry
+        return None
+    choice = "new"
+    if not config.yes_tests:
+        choice = ui.prompt(
+            "Write a new test file, extend this one, or skip?",
+            default="new",
+            choices=["new", "extend", "skip"],
+        )
+    if choice == "extend":
+        return entry
+    if choice == "skip":
+        return None
+    path = entry["file"]
+    ui.info(escape(f"Writing a new test file instead of extending {path}."))
+    approach = (
+        entry["approach"] + f" Write a new test file for {feature_id} alone, "
+        f"following {path}, instead of extending it."
+    )
+    return {
+        **entry,
+        "file": "",
+        "extends": False,
+        "approach": approach.strip(),
+        "related_tests": [path, *entry["related_tests"]],
+    }
 
 
 async def run_single_test_generation(
@@ -139,53 +216,24 @@ async def run_single_test_generation(
 {type_xml}</test_suggestion>"""
 
     return await _generate_adk_loop(
-        [suggestion_xml], context, config, ui, jinja_env
+        [_format_test_suggestion(suggestion_xml, feature_id, spec_urls)],
+        context,
+        config,
+        ui,
+        jinja_env,
     )
 
 
 def _format_test_suggestion(
-    suggestion_xml: str,
-    feature_id: str | None,
-    spec_urls: list[str],
-    sanitize: bool = False,
+    suggestion_xml: str, feature_id: str | None, spec_urls: list[str]
 ) -> str:
-    """Helper to inject required metadata into a test suggestion XML block.
-
-    Args:
-      suggestion_xml: The raw suggestion XML from the audit response.
-      feature_id: The ID of the web feature.
-      spec_urls: A list of specification URLs.
-      sanitize: Whether to strip extra tags and return a brief version.
-
-    Returns:
-      A modified XML string with enriched metadata.
-    """
-    if sanitize:
-        description = (
-            extract_xml_tag(suggestion_xml, "description")
-            or "No description provided."
-        )
-        lines = ["<test_suggestion>"]
-        lines.append(f"  <description>{description}</description>")
-        for url in spec_urls:
-            lines.append(f"  <spec_url>{url}</spec_url>")
-        if feature_id:
-            lines.append(f"  <feature_id>{feature_id}</feature_id>")
-        lines.append("</test_suggestion>")
-        return "\n".join(lines)
-    else:
-        # Just inject spec_urls and feature_id into the existing XML
-        lines = []
-        for url in spec_urls:
-            lines.append(f"  <spec_url>{url}</spec_url>")
-        if feature_id:
-            lines.append(f"  <feature_id>{feature_id}</feature_id>")
-        additions = "\n".join(lines)
-        if additions:
-            return suggestion_xml.replace(
-                "</test_suggestion>", f"{additions}\n</test_suggestion>"
-            )
-        return suggestion_xml
+    """Adds the spec URLs and feature ID to a test suggestion XML block."""
+    lines = [f"  <spec_url>{url}</spec_url>\n" for url in spec_urls]
+    if feature_id:
+        lines.append(f"  <feature_id>{feature_id}</feature_id>\n")
+    return suggestion_xml.replace(
+        "</test_suggestion>", "".join(lines) + "</test_suggestion>"
+    )
 
 
 async def _generate_adk_loop(
@@ -198,7 +246,8 @@ async def _generate_adk_loop(
     """Internal loop that launches ADK agents sequentially for each test.
 
     Args:
-      approved_suggestions_xml: List of approved suggestion XML blocks.
+      approved_suggestions_xml: The approved plan entries or suggestion, as
+        the XML blocks the generator agents receive.
       context: The current workflow context.
       config: The tool configuration.
       ui: The UI provider.
@@ -209,28 +258,20 @@ async def _generate_adk_loop(
     """
     from wptgen.agents.adk_test_generator import generate_test_with_adk
 
+    # Runs that skipped context assembly resolve the manifest here, before
+    # any agent writes to the checkout.
+    await ensure_web_features_manifest(context, config, ui)
+
     ui.report_generation_start(len(approved_suggestions_xml))
 
-    spec_urls = (
-        context.metadata.specs
-        if context.metadata and context.metadata.specs
-        else []
-    )
     output_dir = Path(config.output_dir or ".")
     used_names: set[str] = set()
 
     tasks = []
 
     for suggestion_xml in approved_suggestions_xml:
-        modified_xml = _format_test_suggestion(
-            suggestion_xml,
-            context.feature_id,
-            spec_urls,
-            sanitize=config.brief_suggestions,
-        )
-
         raw_test_type = (
-            extract_xml_tag(modified_xml, "test_type") or "JavaScript Test"
+            extract_xml_tag(suggestion_xml, "test_type") or "JavaScript Test"
         )
         test_type_enum = TestType.JAVASCRIPT
         for member in TestType:
@@ -245,7 +286,7 @@ async def _generate_adk_loop(
 
         tasks.append(
             generate_test_with_adk(
-                modified_xml,
+                suggestion_xml,
                 root_name,
                 test_type_enum,
                 context,
@@ -261,7 +302,9 @@ async def _generate_adk_loop(
     # output corruption.
     ui.print("\n[bold cyan]Starting ADK Test Generation...[/bold cyan]")
 
-    for i, task in enumerate(tasks):
+    for i, (task, suggestion_xml) in enumerate(
+        zip(tasks, approved_suggestions_xml, strict=True)
+    ):
         msg = f"\n[bold yellow]--- Generating Test {i+1} of {len(tasks)} ---"
         ui.print(f"{msg}[/bold yellow]")
         ui.print(
@@ -275,9 +318,26 @@ async def _generate_adk_loop(
         ui.print()
         ui.print(Rule(style="cyan"))
         results.append(result)
+        if not result:
+            context.unreported_tests.append(
+                extract_xml_tag(suggestion_xml, "file")
+                or extract_xml_tag(suggestion_xml, "description")
+                or f"Test {i + 1}"
+            )
 
     final_results = [r for sublist in results for r in sublist]
 
-    ui.report_generation_summary(final_results)
+    ui.report_generation_summary(
+        final_results, context.run_records, context.unreported_tests
+    )
+    agents = context.agent_usage
+    if agents:
+        minutes = sum(agent["seconds"] for agent in agents) / 60
+        model_calls = sum(agent["model_calls"] for agent in agents)
+        tokens = sum(agent["total_tokens"] for agent in agents)
+        ui.info(
+            f"{len(agents)} generator agent(s) took {minutes:.1f} min, "
+            f"{model_calls} model calls and {tokens:,} tokens."
+        )
 
     return final_results

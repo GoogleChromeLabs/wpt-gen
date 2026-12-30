@@ -19,6 +19,8 @@ from enum import Enum, StrEnum
 from pathlib import Path
 from typing import Any
 
+from wptgen.web_features_manifest import ResolvedManifest
+
 
 class WorkflowError(Exception):
     """Raised when a phase of the workflow fails to complete."""
@@ -33,7 +35,9 @@ class WorkflowPhase(StrEnum):
 
     CONTEXT_ASSEMBLY = "context_assembly"
     REQUIREMENTS_EXTRACTION = "requirements_extraction"
+    RELATED_TESTS = "related_tests"
     COVERAGE_AUDIT = "coverage_audit"
+    PLANNING = "planning"
     GENERATION = "generation"
     EVALUATION = "evaluation"
     CONFORMANCE_EVALUATION = "conformance_evaluation"
@@ -72,6 +76,24 @@ REQUIREMENT_CATEGORIES = [
         "Integration",
         "Rules defining mandatory interactions with other platform features, "
         "if any.",
+    ),
+]
+
+# For CSS features, whose specs define values and layout rather than
+# interfaces, exceptions and caching.
+CSS_REQUIREMENT_CATEGORIES = [
+    (
+        "Values",
+        "Rules defining the feature's syntax, initial values, inheritance, "
+        "and computed or used values, including how invalid values are "
+        "handled.",
+    ),
+    (
+        "Layout",
+        "Rules defining the boxes the feature generates and how they are laid "
+        "out: formatting contexts, sizing, positioning, margins and floats, "
+        "including when the element is a flex or grid item, absolutely "
+        "positioned or replaced.",
     ),
 ]
 
@@ -136,6 +158,8 @@ class FeatureMetadata:
     source: DataSource = DataSource.WEB_FEATURES
     explainer_links: list[str] = field(default_factory=list)
     wpt_descr: str | None = None
+    # Browser compat data keys, such as "css.properties.display.flow-root".
+    compat_features: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the metadata to a dictionary."""
@@ -154,6 +178,15 @@ class WPTContext:
     test_contents: dict[str, str] = field(default_factory=dict)
     dependency_contents: dict[str, str] = field(default_factory=dict)
     test_to_deps: dict[str, set[str]] = field(default_factory=dict)
+    # Tests in test_contents that aren't mapped to the feature, found by
+    # searching WPT for its names.
+    related_tests: list[str] = field(default_factory=list)
+
+    def drop_related_tests(self) -> None:
+        """Removes the related tests from the tests to audit."""
+        for path in self.related_tests:
+            self.test_contents.pop(path, None)
+        self.related_tests = []
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the context to a dictionary, serializing sets as lists."""
@@ -175,6 +208,15 @@ class WPTContext:
         return cls(**data)
 
 
+def is_flagged(run_record: dict[str, Any]) -> bool:
+    """Whether a generated test's run record needs a person's review: its
+    final run failed, or a linter reports findings or failed."""
+    if run_record["final"]["status"] in ("fail", "error"):
+        return True
+    lints = run_record.get("lint") or {}
+    return any(lint["status"] != "clean" for lint in lints.values())
+
+
 @dataclass
 class WorkflowContext:
     """Maintains the state of the WPT generation workflow."""
@@ -182,16 +224,42 @@ class WorkflowContext:
     feature_id: str | None = None
     metadata: FeatureMetadata | None = None
     spec_contents: dict[str, str] | None = None
+    # (position, id) of each spec anchor per spec URL; see SpecSection.
+    spec_anchors: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
     explainer_contents: dict[str, str] | None = None
     wpt_context: WPTContext | None = None
     requirements_xml: str | None = None
+    # The extracted requirements, with each one's audit `status` and cited
+    # `tests` once the audit has run.
+    requirements: list[dict[str, Any]] = field(default_factory=list)
+    # The search for related tests: its terms, candidates and the tests
+    # judged to test a requirement. Empty if it didn't run.
+    related_test_search: dict[str, Any] = field(default_factory=dict)
+    # Claims in the feature description that the spec contradicts.
+    description_conflicts: list[dict[str, str]] = field(default_factory=list)
     audit_response: str | None = None
     suggestions: list[str] = field(default_factory=list)
+    # One per uncovered requirement, built by wpt-gen after the audit.
+    test_suggestions: list[dict[str, Any]] = field(default_factory=list)
+    # The test files planned from the suggestions; see run_test_planning.
+    test_plan: dict[str, Any] = field(default_factory=dict)
     approved_suggestions_xml: list[str] = field(default_factory=list)
     mdn_contents: list[str] | None = None
     generated_tests: list[tuple[Path, str, str]] | None = None
+    # Feature IDs the generator declared per test path, with its reason.
+    feature_mappings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Each generated test's final run and lints, its agent's runs, and the
+    # failures the agent blames on the browser, per test path.
+    run_records: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The planned tests whose agent never reported any files.
+    unreported_tests: list[str] = field(default_factory=list)
+    # Per generator agent: time, model and tool calls, and tokens. Saved in
+    # agent_usage.json, not with the resume state.
+    agent_usage: list[dict[str, Any]] = field(default_factory=list)
     wpt_urls: list[str] | None = None
     markdown_report: str | None = None
+    # Manifest and checkout state captured at the start of the run.
+    web_features_manifest: ResolvedManifest | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Converts the context to a dictionary."""
@@ -199,13 +267,19 @@ class WorkflowContext:
             "feature_id": self.feature_id,
             "metadata": self.metadata.to_dict() if self.metadata else None,
             "spec_contents": self.spec_contents,
+            "spec_anchors": self.spec_anchors,
             "explainer_contents": self.explainer_contents,
             "wpt_context": (
                 self.wpt_context.to_dict() if self.wpt_context else None
             ),
             "requirements_xml": self.requirements_xml,
+            "requirements": self.requirements,
+            "related_test_search": self.related_test_search,
+            "description_conflicts": self.description_conflicts,
             "audit_response": self.audit_response,
             "suggestions": self.suggestions,
+            "test_suggestions": self.test_suggestions,
+            "test_plan": self.test_plan,
             "approved_suggestions_xml": self.approved_suggestions_xml,
             "mdn_contents": self.mdn_contents,
             "generated_tests": (
@@ -213,8 +287,16 @@ class WorkflowContext:
                 if self.generated_tests
                 else None
             ),
+            "feature_mappings": self.feature_mappings,
+            "run_records": self.run_records,
+            "unreported_tests": self.unreported_tests,
             "wpt_urls": self.wpt_urls,
             "markdown_report": self.markdown_report,
+            "web_features_manifest": (
+                self.web_features_manifest.to_dict()
+                if self.web_features_manifest
+                else None
+            ),
         }
         return data
 
@@ -249,14 +331,33 @@ class WorkflowContext:
             feature_id=data["feature_id"],
             metadata=metadata,
             spec_contents=spec_contents,
+            spec_anchors={
+                url: [
+                    (int(position), str(anchor)) for position, anchor in anchors
+                ]
+                for url, anchors in (data.get("spec_anchors") or {}).items()
+            },
             explainer_contents=data.get("explainer_contents"),
             wpt_context=wpt_context,
             requirements_xml=data.get("requirements_xml"),
+            requirements=data.get("requirements") or [],
+            related_test_search=data.get("related_test_search") or {},
+            description_conflicts=data.get("description_conflicts") or [],
             audit_response=data.get("audit_response"),
             suggestions=data.get("suggestions", []),
+            test_suggestions=data.get("test_suggestions") or [],
+            test_plan=data.get("test_plan") or {},
             approved_suggestions_xml=data.get("approved_suggestions_xml", []),
             mdn_contents=data.get("mdn_contents"),
             generated_tests=generated_tests,
+            feature_mappings=data.get("feature_mappings") or {},
+            run_records=data.get("run_records") or {},
+            unreported_tests=data.get("unreported_tests") or [],
             wpt_urls=data.get("wpt_urls"),
             markdown_report=data.get("markdown_report"),
+            web_features_manifest=(
+                ResolvedManifest.from_dict(data["web_features_manifest"])
+                if data.get("web_features_manifest")
+                else None
+            ),
         )

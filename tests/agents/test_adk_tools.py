@@ -25,12 +25,14 @@ import pytest
 
 from wptgen.agents.provider import setup_adk_environment
 from wptgen.agents.tools import (
+    RunLog,
     _parse_test_results,
     _validate_safe_path,
     create_agent_tools,
 )
 from wptgen.config import Config, WptCommands
 from wptgen.ui import UIProvider
+from wptgen.web_features_manifest import WebFeaturesManifestError
 
 
 def _create_mock_config(
@@ -548,6 +550,69 @@ def test_agent_tools_run_wpt_test_reads_results_from_log(
     assert tool.func(str(test_file))["status"] == "error"
 
 
+def test_agent_tools_record_runs_and_lints(tmp_path: Path, mocker: Any) -> None:
+    """Runs and lints are logged with the number of file changes so far."""
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    test_file = wpt_root / "test.html"
+    test_file.touch()
+    run_log = RunLog()
+    commands = WptCommands(test_command=["run", "{log_path}"])
+    tools = {
+        t.name: t.func
+        for t in create_agent_tools(
+            wpt_root,
+            MagicMock(spec=UIProvider),
+            "chrome",
+            "canary",
+            commands=commands,
+            run_log=run_log,
+        )
+    }
+    events = [
+        {
+            "action": "suite_start",
+            "run_info": {"product": "content_shell", "browser_version": "150"},
+        },
+        {"action": "test_start", "test": "/test.html"},
+        {
+            "action": "test_status",
+            "test": "/test.html",
+            "subtest": "s1",
+            "status": "FAIL",
+            "message": "assert_equals",
+        },
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        if cmd[0] == "run":
+            Path(cmd[1]).write_text("\n".join(json.dumps(e) for e in events))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mocker.patch("wptgen.agents.tools.subprocess.run", side_effect=fake_run)
+    tools["run_wpt_test"](str(test_file))
+    tools["write_file"](str(test_file), "<!DOCTYPE html>")
+    tools["run_wpt_test"](str(test_file))
+    tools["run_wpt_lint"](str(test_file))
+    tools["run_lint_ext"](str(test_file))
+
+    first, second = run_log.runs
+    assert (first["attempt"], first["changes"]) == (1, 0)
+    assert (second["attempt"], second["changes"]) == (2, 1)
+    assert first["status"] == "fail"
+    assert first["browser"] == "content_shell"
+    assert first["browser_version"] == "150"
+    # A retried test has a result for each run.
+    assert [len(r["subtests"]) for r in first["results"]] == [1, 0]
+    assert [(lint["tool"], lint["changes"]) for lint in run_log.lints] == [
+        ("wpt_lint", 1),
+        ("lint_ext", 1),
+    ]
+
+
 def test_agent_tools_run_wpt_test_with_configured_command(
     tmp_path: Path, mocker: Any
 ) -> None:
@@ -665,22 +730,29 @@ def test_agent_tools_run_wpt_lint_with_configured_command(
 def test_agent_tools_search_feature_tests(tmp_path: Path, mocker: Any) -> None:
     wpt_root = tmp_path / "wpt"
     wpt_root.mkdir()
+    manifest_path = tmp_path / "manifest.json"
 
     tools = create_agent_tools(
-        wpt_root, MagicMock(spec=UIProvider), "chrome", "canary"
+        wpt_root,
+        MagicMock(spec=UIProvider),
+        "chrome",
+        "canary",
+        web_features_manifest_path=manifest_path,
     )
     tool = next(t for t in tools if t.name == "search_feature_tests")
 
-    mocker.patch(
+    mock_find = mocker.patch(
         "wptgen.agents.tools.find_feature_tests",
         return_value=[str(wpt_root / "a.html")],
     )
     result = tool.func("popover")
-    assert result["status"] == "success"
+    assert result == {"status": "success", "test_files": ["a.html"]}
+    mock_find.assert_called_once_with(str(wpt_root), "popover", manifest_path)
 
     mocker.patch("wptgen.agents.tools.find_feature_tests", return_value=[])
     result = tool.func("popover_missing")
     assert result["status"] == "success"
+    assert result["test_files"] == []
 
     mocker.patch(
         "wptgen.agents.tools.find_feature_tests",
@@ -688,6 +760,31 @@ def test_agent_tools_search_feature_tests(tmp_path: Path, mocker: Any) -> None:
     )
     result = tool.func("popover")
     assert result["status"] == "error"
+
+    mocker.patch(
+        "wptgen.agents.tools.find_feature_tests",
+        side_effect=WebFeaturesManifestError("bad manifest"),
+    )
+    result = tool.func("popover")
+    assert result == {"status": "error", "error": "bad manifest"}
+
+
+def test_agent_tools_search_feature_tests_without_manifest(
+    tmp_path: Path, mocker: Any
+) -> None:
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    tools = create_agent_tools(
+        wpt_root, MagicMock(spec=UIProvider), "chrome", "canary"
+    )
+    tool = next(t for t in tools if t.name == "search_feature_tests")
+    mock_find = mocker.patch("wptgen.agents.tools.find_feature_tests")
+
+    result = tool.func("popover")
+
+    assert result["status"] == "error"
+    assert "No web-features manifest" in result["error"]
+    mock_find.assert_not_called()
 
 
 def test_file_tools_search_file_contents(tmp_path: Path) -> None:
@@ -895,10 +992,11 @@ def test_agent_tools_run_wpt_test_flag_injection(
     assert result["status"] == "success"
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
-    # cmd looks like: ['./wpt', 'run', '--channel', 'canary', '--headless',
-    # '--log-raw', ..., 'chrome', './--dummy-flag.html']
+    # cmd looks like: ['./wpt', 'run', '--yes', '--channel', 'canary',
+    # '--headless', '--log-raw', ..., 'chrome', './--dummy-flag.html']
     assert args[0][-1] == "./--dummy-flag.html"
-    assert args[0][0:2] == ["./wpt", "run"]
-    assert args[0][2:6] == ["--channel", "canary", "--headless", "--log-raw"]
-    assert args[0][7:] == ["chrome", "./--dummy-flag.html"]
+    assert args[0][0:3] == ["./wpt", "run", "--yes"]
+    assert args[0][3:7] == ["--channel", "canary", "--headless", "--log-raw"]
+    assert args[0][8:] == ["chrome", "./--dummy-flag.html"]
+    assert kwargs["stdin"] == subprocess.DEVNULL
     assert (kwargs["cwd"], kwargs["timeout"]) == (str(wpt_root.resolve()), 60)

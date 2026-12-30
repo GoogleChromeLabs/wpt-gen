@@ -15,14 +15,14 @@
 version: "1"
 default_provider: gemini
 wpt_path: ../wpt
-# Optional: test_command, lint_command, command_cwd, test_timeout and
-# lint_timeout. See the README.
+# Optional: test_command, lint_command, command_cwd, test_timeout,
+# lint_timeout, wpt_tools_path and python_command. See the README.
 providers:
   gemini:
-    default_model: gemini-3.7-flash
+    default_model: gemini-4-neon
     categories:
-      lightweight: gemini-3.7-flash
-      reasoning: gemini-3.7-flash
+      lightweight: gemini-4-hydrogen
+      reasoning: gemini-4-neon
   openai:
     default_model: gpt-5.4
     categories:

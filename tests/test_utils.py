@@ -657,6 +657,11 @@ def test_determine_output_directory_inferred_from_tests(
         str(css_path / "test1.html"): "content",
         str(css_path / "test2.html"): "content",
     }
+    mock_context.wpt_context.related_tests = [
+        str(wpt_path / "other" / f"related{n}.html") for n in range(3)
+    ]
+    for path in mock_context.wpt_context.related_tests:
+        mock_context.wpt_context.test_contents[path] = "content"
 
     result = determine_output_directory(mock_context, mock_config, mock_ui)
     assert result == str(css_path)
@@ -676,3 +681,21 @@ def test_determine_output_directory_inferred_from_spec_html(
 
     result = determine_output_directory(mock_context, mock_config, mock_ui)
     assert result == str(html_path)
+
+
+def test_directory_listing(tmp_path: Path) -> None:
+    """Directories are marked, the list is capped, and it stays inside WPT."""
+    from wptgen.utils import MAX_LISTING_ENTRIES, directory_listing
+
+    (tmp_path / "api" / "resources").mkdir(parents=True)
+    (tmp_path / "api" / "a.html").touch()
+    assert directory_listing(tmp_path, "api") == "a.html\nresources/"
+    assert directory_listing(tmp_path / "api", "..") is None
+    assert directory_listing(tmp_path, "gone") is None
+    assert directory_listing(tmp_path, None) is None
+
+    for n in range(MAX_LISTING_ENTRIES):
+        (tmp_path / "api" / f"b{n}.html").touch()
+    listing = directory_listing(tmp_path, "api")
+    assert listing is not None
+    assert listing.endswith("\n... and 2 more")
