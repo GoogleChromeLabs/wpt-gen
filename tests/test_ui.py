@@ -15,6 +15,7 @@
 """Tests for ui.py."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -234,6 +235,38 @@ def test_report_generation_summary(
     ui.report_generation_summary([(Path("p"), "c", "s")])
     # Newline + Table + Breakdown Title + Breakdown Item + Success message
     assert mock_console.print.call_count == 5
+
+
+def test_report_generation_summary_needs_review(
+    ui: RichUIProvider, mock_console: MagicMock
+) -> None:
+    """Flagged tests are listed with the agent's reasons."""
+    failed: dict[str, Any] = {
+        "final": {"status": "fail"},
+        "known_failures": [{"subtest": "s1", "reason": "no support"}],
+    }
+    linted: dict[str, Any] = {
+        "final": {"status": "pass"},
+        "lint": {"wpt_lint": {"status": "findings"}},
+    }
+    ui.report_generation_summary(
+        [(Path("/wpt/a.html"), "c", "s"), (Path("/wpt/b.html"), "c", "s")],
+        {
+            "/wpt/a.html": {"final": {"status": "pass"}},
+            "/wpt/b.html": failed,
+            "/wpt/c.html": linted,
+        },
+        ["d.html"],
+    )
+    printed = [
+        str(c.args[0]) for c in mock_console.print.call_args_list if c.args
+    ]
+    assert printed[-3:] == [
+        "  - b.html: assertions failed; the agent blames the browser for "
+        "s1 (no support)",
+        "  - c.html: wpt lint has findings",
+        "  - No files reported for: d.html",
+    ]
 
 
 def test_report_findings_summary(

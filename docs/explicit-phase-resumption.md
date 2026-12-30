@@ -15,7 +15,7 @@ As WPT-Gen completes each major phase, it automatically serializes the structure
 1. **`requirements.json`**: Saved after Phase 2 (Requirements Extraction). Contains the extracted technical requirements from the specification. Phase 3 saves it again with each requirement's audit verdict.
 2. **`test_suggestions.json`**: Saved after Phase 3 (Coverage Audit). Contains the audit response and the test suggestions wpt-gen built from it, one per uncovered requirement.
 3. **`test_plan.json`**: Saved before Phase 4 (Test Generation). Contains the test files planned from the suggestions.
-4. **`generated_tests.json`**: Saved after Phase 4 (Test Generation). Contains the raw generated test code and file paths.
+4. **`generated_tests.json`**: Saved after Phase 4 (Test Generation). Contains the raw generated test code and file paths, and each test's final run and lints.
 
 These artifacts act as the "memory" of the workflow, allowing `wpt-gen` to seamlessly pick up where it left off.
 

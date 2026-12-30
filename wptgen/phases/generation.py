@@ -302,7 +302,9 @@ async def _generate_adk_loop(
     # output corruption.
     ui.print("\n[bold cyan]Starting ADK Test Generation...[/bold cyan]")
 
-    for i, task in enumerate(tasks):
+    for i, (task, suggestion_xml) in enumerate(
+        zip(tasks, approved_suggestions_xml, strict=True)
+    ):
         msg = f"\n[bold yellow]--- Generating Test {i+1} of {len(tasks)} ---"
         ui.print(f"{msg}[/bold yellow]")
         ui.print(
@@ -316,10 +318,18 @@ async def _generate_adk_loop(
         ui.print()
         ui.print(Rule(style="cyan"))
         results.append(result)
+        if not result:
+            context.unreported_tests.append(
+                extract_xml_tag(suggestion_xml, "file")
+                or extract_xml_tag(suggestion_xml, "description")
+                or f"Test {i + 1}"
+            )
 
     final_results = [r for sublist in results for r in sublist]
 
-    ui.report_generation_summary(final_results)
+    ui.report_generation_summary(
+        final_results, context.run_records, context.unreported_tests
+    )
     agents = context.agent_usage
     if agents:
         minutes = sum(agent["seconds"] for agent in agents) / 60

@@ -450,6 +450,18 @@ def test_engine_hydrate_context(
     assert context.feature_id == "mock_feature"
 
 
+def test_engine_hydrates_run_records(engine: WPTGenEngine) -> None:
+    """generated_tests.json keeps each test's run record."""
+    record = {"final": {"status": "fail"}}
+    context = WorkflowContext(
+        feature_id="f",
+        generated_tests=[(Path("a.html"), "c", "s"), (Path("r.html"), "", "s")],
+        run_records={"a.html": record},
+    )
+    engine._save_phase_artifacts(context, WorkflowPhase.GENERATION)
+    assert engine._hydrate_context("f").run_records == {"a.html": record}
+
+
 @pytest.mark.asyncio
 async def test_engine_resume_from_generation(
     mocker: MockerFixture, mock_config: Config, tmp_path: Path

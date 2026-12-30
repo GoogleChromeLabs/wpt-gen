@@ -208,6 +208,15 @@ class WPTContext:
         return cls(**data)
 
 
+def is_flagged(run_record: dict[str, Any]) -> bool:
+    """Whether a generated test's run record needs a person's review: its
+    final run failed, or a linter reports findings or failed."""
+    if run_record["final"]["status"] in ("fail", "error"):
+        return True
+    lints = run_record.get("lint") or {}
+    return any(lint["status"] != "clean" for lint in lints.values())
+
+
 @dataclass
 class WorkflowContext:
     """Maintains the state of the WPT generation workflow."""
@@ -239,6 +248,11 @@ class WorkflowContext:
     generated_tests: list[tuple[Path, str, str]] | None = None
     # Feature IDs the generator declared per test path, with its reason.
     feature_mappings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Each generated test's final run and lints, its agent's runs, and the
+    # failures the agent blames on the browser, per test path.
+    run_records: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The planned tests whose agent never reported any files.
+    unreported_tests: list[str] = field(default_factory=list)
     # Per generator agent: time, model and tool calls, and tokens. Saved in
     # agent_usage.json, not with the resume state.
     agent_usage: list[dict[str, Any]] = field(default_factory=list)
@@ -274,6 +288,8 @@ class WorkflowContext:
                 else None
             ),
             "feature_mappings": self.feature_mappings,
+            "run_records": self.run_records,
+            "unreported_tests": self.unreported_tests,
             "wpt_urls": self.wpt_urls,
             "markdown_report": self.markdown_report,
             "web_features_manifest": (
@@ -335,6 +351,8 @@ class WorkflowContext:
             mdn_contents=data.get("mdn_contents"),
             generated_tests=generated_tests,
             feature_mappings=data.get("feature_mappings") or {},
+            run_records=data.get("run_records") or {},
+            unreported_tests=data.get("unreported_tests") or [],
             wpt_urls=data.get("wpt_urls"),
             markdown_report=data.get("markdown_report"),
             web_features_manifest=(

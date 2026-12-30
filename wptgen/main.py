@@ -57,6 +57,7 @@ from wptgen.models import (
     WorkflowAborted,
     WorkflowError,
     WorkflowPhase,
+    is_flagged,
 )
 from wptgen.agents.adk_evaluator import (
     DEFAULT_EVALUATOR_STRATEGY,
@@ -240,6 +241,7 @@ def _execute_workflow(
     config: Any,
     is_audit: bool = False,
     disable_directory_inference: bool = False,
+    fail_on_flagged: bool = False,
 ) -> None:
     """Instantiates the engine and runs the end-to-end workflow.
 
@@ -249,6 +251,8 @@ def _execute_workflow(
         config: Resolved configuration object.
         is_audit: Whether this is a suggestions-only audit run.
         disable_directory_inference: Whether to skip directory inference.
+        fail_on_flagged: Whether to exit with an error if a generated test
+            needs review.
     """
 
     _print_run_config(ui, config)
@@ -258,7 +262,7 @@ def _execute_workflow(
 
     # Execute the workflow
     try:
-        engine.run_workflow(
+        context = engine.run_workflow(
             feature_id,
             disable_directory_inference=disable_directory_inference,
         )
@@ -284,6 +288,16 @@ def _execute_workflow(
                 f"See {engine.mapping_report_path()}. To retry the mapping "
                 f"alone, run `wpt-gen generate {feature_id} --resume`."
             )
+        if fail_on_flagged:
+            flagged = [
+                Path(path).name
+                for path, record in context.run_records.items()
+                if is_flagged(record)
+            ] + context.unreported_tests
+            if flagged:
+                names = ", ".join(flagged)
+                ui.error(f"{len(flagged)} test(s) need review: {names}")
+                raise typer.Exit(1)
 
 
 @app.command()
@@ -340,6 +354,16 @@ def generate(
             ),
         ),
     ] = True,
+    fail_on_flagged: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-flagged",
+            help=(
+                "Exit with an error if a generated test fails its final run "
+                "or lint, or an agent never reports its files."
+            ),
+        ),
+    ] = False,
     find_related_tests: Annotated[
         bool,
         typer.Option(
@@ -709,6 +733,7 @@ def generate(
             config=config,
             is_audit=False,
             disable_directory_inference=True,
+            fail_on_flagged=fail_on_flagged,
         )
 
 

@@ -304,6 +304,15 @@ async def test_generate_adk_loop(
     # No manifest yet, so one is resolved and stored on the context.
     mock_resolve.assert_awaited_once()
     assert context.web_features_manifest == _manifest(Path("/cache/abc.json"))
+    assert context.unreported_tests == []
+
+    # An agent that reports no files leaves its test for review.
+    mock_adk.return_value = []
+    await _generate_adk_loop(
+        [suggestion_xml], context, mock_config, mock_ui, jinja_env
+    )
+    assert context.unreported_tests == ["D1"]
+    mock_ui.report_generation_summary.assert_called_with([], {}, ["D1"])
 
 
 def _manifest(path: Path) -> ResolvedManifest:

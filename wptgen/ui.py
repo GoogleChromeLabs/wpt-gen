@@ -32,11 +32,61 @@ from rich.prompt import Confirm
 from rich.syntax import Syntax
 from rich.table import Table
 
+from wptgen.models import is_flagged
 from wptgen.utils import parse_multi_file_response
 
 if TYPE_CHECKING:
     from wptgen.models import FeatureMetadata
     from wptgen.phases.report_render import RequirementAudit
+
+
+def _run_label(final: dict[str, Any]) -> str:
+    """Describes a generated test's final run."""
+    if final["status"] == "pass":
+        return "passed"
+    if final["status"] == "fail":
+        return "assertions failed"
+    if final["status"] == "error":
+        error = str(final.get("error") or "harness error")
+        return "error: " + error.partition("\n")[0]
+    reason = final["reason"]
+    return f"not run: {reason}"
+
+
+def _needs_review(
+    run_records: dict[str, dict[str, Any]], unreported_tests: list[str]
+) -> list[str]:
+    """Lists the generated tests flagged by their final run or lint, with the
+    agent's reasons, and the planned tests whose agent reported no files."""
+    lines = []
+    for path, record in run_records.items():
+        if not is_flagged(record):
+            continue
+        problems = []
+        if record["final"]["status"] in ("fail", "error"):
+            problems.append(_run_label(record["final"]))
+        lints = record.get("lint") or {}
+        for tool, name in (
+            ("wpt_lint", "wpt lint"),
+            ("lint_ext", "wpt-gen's linter"),
+        ):
+            status = lints[tool]["status"] if tool in lints else "clean"
+            if status != "clean":
+                problems.append(
+                    f"{name} "
+                    + ("failed" if status == "error" else "has findings")
+                )
+        line = f"{Path(path).name}: " + ", ".join(problems)
+        reasons = []
+        for failure in record.get("known_failures") or []:
+            subtest, reason = failure["subtest"], failure["reason"]
+            reasons.append(f"{subtest} ({reason})")
+        if reasons:
+            line += "; the agent blames the browser for " + "; ".join(reasons)
+        lines.append(line)
+    for test in unreported_tests:
+        lines.append(f"No files reported for: {test[:80]}")
+    return lines
 
 
 class ProgressIndicator(Protocol):
@@ -142,7 +192,10 @@ class UIProvider(Protocol):
     ) -> None: ...
 
     def report_generation_summary(
-        self, generated_tests: list[tuple[Path, str, str]]
+        self,
+        generated_tests: list[tuple[Path, str, str]],
+        run_records: dict[str, dict[str, Any]] | None = None,
+        unreported_tests: list[str] | None = None,
     ) -> None: ...
 
     def report_findings_summary(
@@ -503,9 +556,14 @@ class RichUIProvider:
             self.error(f"Failed to generate: {root_name}")
 
     def report_generation_summary(
-        self, generated_tests: list[tuple[Path, str, str]]
+        self,
+        generated_tests: list[tuple[Path, str, str]],
+        run_records: dict[str, dict[str, Any]] | None = None,
+        unreported_tests: list[str] | None = None,
     ) -> None:
-        """Displays a summary table of all generated tests and support files."""
+        """Displays a summary table of all generated tests and support files,
+        each test's final run, and what needs review."""
+        run_records = run_records or {}
         if generated_tests:
             summary_table = Table(
                 title="Generated Files Summary",
@@ -515,6 +573,7 @@ class RichUIProvider:
             summary_table.add_column("File Name", style="cyan")
             summary_table.add_column("Full Path", style="dim")
             summary_table.add_column("Type", style="magenta")
+            summary_table.add_column("Final Run")
 
             breakdown: dict[str, int] = {}
             for p, _content, _s_xml in generated_tests:
@@ -529,7 +588,13 @@ class RichUIProvider:
                     file_type = "Support File"
 
                 breakdown[file_type] = breakdown.get(file_type, 0) + 1
-                summary_table.add_row(p.name, str(p.absolute()), file_type)
+                record = run_records.get(str(p))
+                summary_table.add_row(
+                    p.name,
+                    str(p.absolute()),
+                    file_type,
+                    escape(_run_label(record["final"])) if record else "",
+                )
 
             self.console.print()
             self.console.print(summary_table)
@@ -543,6 +608,12 @@ class RichUIProvider:
             )
         else:
             self.error("No files were successfully created.")
+
+        review = _needs_review(run_records, unreported_tests or [])
+        if review:
+            self.console.print("[bold yellow]Needs review:[/bold yellow]")
+            for line in review:
+                self.console.print(escape(f"  - {line}"))
 
     def report_findings_summary(
         self,
@@ -812,10 +883,15 @@ class LoggingUIProvider:
             logger.error(f"FAILED: Test generation failed for {root_name}")
 
     def report_generation_summary(
-        self, generated_tests: list[tuple[Path, str, str]]
+        self,
+        generated_tests: list[tuple[Path, str, str]],
+        run_records: dict[str, dict[str, Any]] | None = None,
+        unreported_tests: list[str] | None = None,
     ) -> None:
-        """Displays a summary table of all generated tests."""
+        """Logs the number of generated files, and what needs review."""
         logger.info(f"Generated {len(generated_tests)} tests.")
+        for line in _needs_review(run_records or {}, unreported_tests or []):
+            logger.warning(f"Needs review: {line}")
 
     def report_findings_summary(
         self,

@@ -20,6 +20,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from pytest_mock import MockerFixture
 
 pytest.importorskip("google.adk")
 
@@ -29,11 +30,23 @@ from jinja2 import Environment, FileSystemLoader
 
 from wptgen.agents.adk_test_generator import (
     MAX_PROMPT_SPEC_CHARS,
+    _record_final_runs,
     generate_test_with_adk,
 )
+from wptgen.agents.tools import RunLog
 from wptgen.config import TEMPLATE_DIR, Config
+from wptgen.metadata import WebFeaturesYmlError
 from wptgen.models import TestType as WPTTestType
 from wptgen.models import WorkflowContext
+
+
+@pytest.fixture(autouse=True)
+def mock_classify(mocker: MockerFixture) -> MagicMock:
+    """Stands in for WPT's SourceFile, which needs a real checkout."""
+    return mocker.patch(
+        "wptgen.agents.adk_test_generator.classify_test_files",
+        return_value={},
+    )
 
 
 @pytest.fixture
@@ -519,3 +532,116 @@ async def test_prompt_carries_what_agents_look_up(
     assert '<directory_listing path="api">\nexisting.html\n' in prompt
     assert ('<spec_document url="u">' in prompt) is (spec_length == 100)
     assert "output directory" not in prompt.split("</wpt_style_guide>")[1]
+
+
+def test_record_final_runs(
+    tmp_path: Path, mocker: MockerFixture, mock_classify: MagicMock
+) -> None:
+    """The agent's last run and lint are reused unless a file changed."""
+    root = tmp_path.resolve()
+    mock_classify.return_value = {
+        "a.html": "testharness",
+        "b.html": "testharness",
+        "m.html": "manual",
+        "r.html": "support",
+    }
+
+    def run(path: str, status: str, changes: int) -> dict[str, Any]:
+        return {
+            "path": path,
+            "attempt": 1,
+            "status": status,
+            "changes": changes,
+            "duration": 1.0,
+            "results": [
+                {
+                    "test": f"/{path}",
+                    "status": "OK",
+                    "subtests": [{"name": "s1", "status": status.upper()}],
+                }
+            ],
+        }
+
+    run_log = RunLog(
+        runs=[
+            run("a.html", "fail", 0),
+            run("a.html", "pass", 1),
+            run("b.html", "pass", 0),
+        ],
+        lints=[
+            {
+                "path": "a.html",
+                "tool": "wpt_lint",
+                "result": {"status": "success"},
+                "changes": 1,
+            }
+        ],
+        changes=1,
+    )
+    final_run = mocker.patch(
+        "wptgen.agents.adk_test_generator.run_test_file",
+        side_effect=OSError("no ./wpt"),
+    )
+    mocker.patch(
+        "wptgen.agents.adk_test_generator.lint_file",
+        return_value={"status": "failed", "lint_output": "b.html:3: tabs\n"},
+    )
+    mocker.patch(
+        "wptgen.agents.adk_test_generator.lint_ext_file",
+        return_value={"status": "success"},
+    )
+    context = WorkflowContext()
+
+    _record_final_runs(
+        [root / name for name in ("a.html", "b.html", "m.html", "r.html")],
+        run_log,
+        [{"path": "b.html", "subtest": "s1", "reason": "no support"}],
+        context,
+        MagicMock(skip_run=False),
+        root,
+        MagicMock(),
+    )
+
+    records = {Path(p).name: r for p, r in context.run_records.items()}
+    assert set(records) == {"a.html", "b.html", "m.html"}
+    assert records["a.html"]["final"]["started_by"] == "agent"
+    assert records["a.html"]["final"]["status"] == "pass"
+    assert [r["failing"] for r in records["a.html"]["agent_runs"]] == [
+        ["s1: FAIL"],
+        [],
+    ]
+    assert records["a.html"]["known_failures"] == []
+    assert records["a.html"]["lint"]["wpt_lint"]["status"] == "clean"
+    # b.html changed after its run, and its final run can't start.
+    final_run.assert_called_once()
+    assert records["b.html"]["final"] == {
+        "status": "error",
+        "error": "no ./wpt",
+        "started_by": "wpt-gen",
+    }
+    assert records["b.html"]["known_failures"] == [
+        {"subtest": "s1", "reason": "no support"}
+    ]
+    assert records["b.html"]["lint"]["wpt_lint"] == {
+        "status": "findings",
+        "output": ["b.html:3: tabs"],
+        "started_by": "wpt-gen",
+    }
+    assert records["m.html"]["final"] == {
+        "status": "not_run",
+        "reason": "manual test",
+    }
+
+
+def test_record_final_runs_flags_unclassified_files(
+    tmp_path: Path, mock_classify: MagicMock
+) -> None:
+    mock_classify.side_effect = WebFeaturesYmlError("no tools")
+    context = WorkflowContext()
+    path = tmp_path.resolve() / "a.html"
+    ui = MagicMock()
+    _record_final_runs(
+        [path], RunLog(), [], context, MagicMock(), tmp_path.resolve(), ui
+    )
+    assert context.run_records[str(path)]["final"]["status"] == "error"
+    ui.warning.assert_called_once()

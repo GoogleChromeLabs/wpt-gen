@@ -51,6 +51,8 @@ After generation, `wpt-gen` maps each new test to the features the generator dec
 | `--yes-cache` | Automatically use the cache if it exists without prompting. |
 | `--no-cache` | Automatically ignore and overwrite the cache if it exists without prompting. |
 | `--max-parallel-requests` | Limit the number of concurrent asynchronous LLM requests. |
+| `--skip-run` | Don't run the generated tests. |
+| `--fail-on-flagged` | Exit with an error if a generated test fails its final run or lint, or an agent never reports its files. See [Phase 4](workflow-phases.md#phase-4-test-generation-generationpy). |
 | `--rebuild-manifest` | Build WPT's web-features manifest again instead of using the cached one for the checkout's current state. Not affected by `--no-cache`. |
 
 #### Model Configuration

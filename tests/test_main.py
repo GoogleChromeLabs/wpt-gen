@@ -27,6 +27,7 @@ from typer.testing import CliRunner
 
 from wptgen.config import DEFAULT_CONFIG_PATH, Config
 from wptgen.main import app
+from wptgen.models import WorkflowContext
 from wptgen.phases.mapping import MappingReport
 
 # The CliRunner simulates a user typing commands into the terminal
@@ -342,6 +343,34 @@ def test_generate_flags_mapping_problems_at_the_end(
     assert "Workflow completed successfully" in result.stdout
     assert "t.html is not mapped to grid" in result.stdout
     assert "wpt-gen generate grid --resume" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "exit_code"), [([], 0), (["--fail-on-flagged"], 1)]
+)
+def test_generate_fail_on_flagged(
+    args: list[str],
+    exit_code: int,
+    mock_config: Config,
+    mock_load_config: Any,
+    mock_engine_instance: Any,
+) -> None:
+    """Tests that need review only fail the run with --fail-on-flagged."""
+    mock_engine_instance.run_workflow.return_value = WorkflowContext(
+        run_records={
+            "/wpt/a.html": {"final": {"status": "pass"}},
+            "/wpt/b.html": {"final": {"status": "fail"}},
+            "/wpt/c.html": {
+                "final": {"status": "not_run"},
+                "lint": {"lint_ext": {"status": "error"}},
+            },
+        },
+        unreported_tests=["d.html"],
+    )
+    result = runner.invoke(app, ["generate", "my-feature", *args])
+    assert result.exit_code == exit_code, result.stdout
+    flagged = "3 test(s) need review: b.html, c.html, d.html" in result.stdout
+    assert flagged is bool(exit_code)
 
 
 def test_audit_has_no_wf_yml_update_flag() -> None:

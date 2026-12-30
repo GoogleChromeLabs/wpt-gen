@@ -15,6 +15,7 @@
 """Agentic test generation using the Google ADK framework."""
 
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -34,8 +35,16 @@ from wptgen.agents.provider import (
     setup_adk_environment,
 )
 from wptgen.agents.streaming import ADKStreamManager, StreamConfig
-from wptgen.agents.tools import _validate_safe_path, create_agent_tools
+from wptgen.agents.tools import (
+    RunLog,
+    _validate_safe_path,
+    create_agent_tools,
+    lint_ext_file,
+    lint_file,
+    run_test_file,
+)
 from wptgen.config import SKILLS_DIR, Config
+from wptgen.metadata import WebFeaturesYmlError, classify_test_files
 from wptgen.models import TestType, WorkflowContext, WorkflowPhase
 from wptgen.ui import UIProvider
 from wptgen.utils import directory_listing, extract_xml_tag
@@ -80,10 +89,13 @@ async def generate_test_with_adk(
 
     # We need to extract the paths from the agent's final tool call.
     generated_paths: list[str] = []
+    reported_failures: list[dict[str, Any]] = []
+    run_log = RunLog()
 
     def report_generation_complete(
         file_paths: list[str],
         feature_mappings: list[dict[str, Any]] | None = None,
+        known_failures: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Tool to call ONLY when all test files are written to disk.
 
@@ -93,11 +105,15 @@ async def generate_test_with_adk(
                 an object with `path`, `feature_ids` (the web feature IDs the
                 test covers, normally just the target feature) and `reason`
                 (why, if more than one).
+            known_failures: For each subtest that still fails because of a
+                browser bug or missing support, not the test, an object with
+                `path`, `subtest` and `reason`.
 
         Returns:
             A dictionary confirming completion.
         """
         generated_paths.extend(file_paths)
+        reported_failures.extend(known_failures or [])
         for mapping in feature_mappings or []:
             path = mapping.get("path")
             ids = mapping.get("feature_ids")
@@ -127,6 +143,7 @@ async def generate_test_with_adk(
                 if context.web_features_manifest
                 else None
             ),
+            run_log=run_log,
         )
     )
     tools.append(FunctionTool(func=report_generation_complete))
@@ -287,6 +304,15 @@ async def generate_test_with_adk(
                 "total_tokens": usage.total_tokens,
             }
         )
+        _record_final_runs(
+            [path for path, _, _ in results],
+            run_log,
+            reported_failures,
+            context,
+            config,
+            wpt_root,
+            ui,
+        )
         return results
 
     finally:
@@ -294,3 +320,138 @@ async def generate_test_with_adk(
         await session_service.delete_session(
             app_name="wpt-gen", user_id="cli_user", session_id=session.id
         )
+
+
+def _record_final_runs(
+    paths: list[Path],
+    run_log: RunLog,
+    reported_failures: list[dict[str, Any]],
+    context: WorkflowContext,
+    config: Config,
+    wpt_root: Path,
+    ui: UIProvider,
+) -> None:
+    """Records each generated test's final run and lints in the context.
+
+    The agent's last run of a test is reused if no file changed after it;
+    otherwise the test is run once more. Tests that need a person, and every
+    test under `--skip-run`, are recorded as not run.
+    """
+    rel_paths = {path: path.relative_to(wpt_root).as_posix() for path in paths}
+    try:
+        test_types = classify_test_files(
+            wpt_root,
+            list(rel_paths.values()),
+            config.wpt_tools_path,
+            config.python_command,
+        )
+    except WebFeaturesYmlError as e:
+        # Which files are tests isn't known, so all of them need a look.
+        ui.warning(f"Generated tests weren't given a final run: {e}")
+        for path in rel_paths:
+            context.run_records[str(path)] = {
+                "final": {"status": "error", "error": "no final run"},
+            }
+        return
+
+    for path, rel_path in rel_paths.items():
+        test_type = test_types.get(rel_path, "support")
+        if test_type == "support":
+            continue
+        agent_runs = [run for run in run_log.runs if run["path"] == rel_path]
+        final: dict[str, Any]
+        if test_type in ("manual", "visual"):
+            final = {"status": "not_run", "reason": f"{test_type} test"}
+        elif config.skip_run:
+            final = {"status": "not_run", "reason": "--skip-run"}
+        elif agent_runs and agent_runs[-1]["changes"] == run_log.changes:
+            final = {**agent_runs[-1], "started_by": "agent"}
+        else:
+            ui.info(f"Running {rel_path} once more for its run record...")
+            try:
+                _, final = run_test_file(
+                    wpt_root,
+                    rel_path,
+                    config.run_on_browser,
+                    config.run_on_channel,
+                    ui,
+                    config.commands,
+                )
+            except (OSError, subprocess.SubprocessError) as e:
+                final = {"status": "error", "error": str(e)}
+            final["started_by"] = "wpt-gen"
+        context.run_records[str(path)] = {
+            "type": test_type,
+            "final": final,
+            "agent_runs": [
+                {
+                    "attempt": run["attempt"],
+                    "status": run["status"],
+                    "failing": _failing_subtests(run),
+                    "duration": run["duration"],
+                }
+                for run in agent_runs
+            ],
+            "known_failures": [
+                {
+                    "subtest": str(failure.get("subtest") or ""),
+                    "reason": str(failure.get("reason") or ""),
+                }
+                for failure in reported_failures
+                if (wpt_root / str(failure.get("path"))).resolve() == path
+            ],
+            "lint": {
+                tool: _final_lint(tool, wpt_root, rel_path, run_log, config)
+                for tool in ("wpt_lint", "lint_ext")
+            },
+        }
+
+
+def _failing_subtests(run: dict[str, Any]) -> list[str]:
+    """Names each failing test or subtest in a run record."""
+    failing = []
+    for result in run["results"]:
+        test, status = result["test"], result["status"]
+        if status not in ("OK", "PASS"):
+            failing.append(f"{test}: {status}")
+        for subtest in result["subtests"]:
+            name, status = subtest["name"], subtest["status"]
+            if status != "PASS":
+                failing.append(f"{name}: {status}")
+    return failing
+
+
+def _final_lint(
+    tool: str, wpt_root: Path, rel_path: str, run_log: RunLog, config: Config
+) -> dict[str, Any]:
+    """A linter's final result for a generated test: the agent's last one if
+    no file changed after it, or else a new one."""
+    agent_lints = [
+        lint
+        for lint in run_log.lints
+        if lint["path"] == rel_path and lint["tool"] == tool
+    ]
+    if agent_lints and agent_lints[-1]["changes"] == run_log.changes:
+        result, started_by = agent_lints[-1]["result"], "agent"
+    else:
+        started_by = "wpt-gen"
+        try:
+            result = (
+                lint_file(wpt_root, rel_path, config.commands)
+                if tool == "wpt_lint"
+                else lint_ext_file(wpt_root / rel_path)
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            result = {"status": "error", "error": str(e)}
+    if result["status"] == "success":
+        return {"status": "clean", "output": [], "started_by": started_by}
+    if result["status"] == "error":
+        status, output = "error", [result["error"]]
+    else:
+        status = "findings"
+        output = result.get("lint_output", "").strip().splitlines()
+        for finding in result.get("findings", []):
+            line, rule = finding["line"], finding["rule_id"]
+            description = finding["description"]
+            output.append(f"{rel_path}:{line}: {description} ({rule})")
+    return {"status": status, "output": output, "started_by": started_by}

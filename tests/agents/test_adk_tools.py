@@ -25,6 +25,7 @@ import pytest
 
 from wptgen.agents.provider import setup_adk_environment
 from wptgen.agents.tools import (
+    RunLog,
     _parse_test_results,
     _validate_safe_path,
     create_agent_tools,
@@ -547,6 +548,69 @@ def test_agent_tools_run_wpt_test_reads_results_from_log(
     run["returncode"] = 1
     run["events"] = []
     assert tool.func(str(test_file))["status"] == "error"
+
+
+def test_agent_tools_record_runs_and_lints(tmp_path: Path, mocker: Any) -> None:
+    """Runs and lints are logged with the number of file changes so far."""
+    wpt_root = tmp_path / "wpt"
+    wpt_root.mkdir()
+    test_file = wpt_root / "test.html"
+    test_file.touch()
+    run_log = RunLog()
+    commands = WptCommands(test_command=["run", "{log_path}"])
+    tools = {
+        t.name: t.func
+        for t in create_agent_tools(
+            wpt_root,
+            MagicMock(spec=UIProvider),
+            "chrome",
+            "canary",
+            commands=commands,
+            run_log=run_log,
+        )
+    }
+    events = [
+        {
+            "action": "suite_start",
+            "run_info": {"product": "content_shell", "browser_version": "150"},
+        },
+        {"action": "test_start", "test": "/test.html"},
+        {
+            "action": "test_status",
+            "test": "/test.html",
+            "subtest": "s1",
+            "status": "FAIL",
+            "message": "assert_equals",
+        },
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+        {"action": "test_start", "test": "/test.html"},
+        {"action": "test_end", "test": "/test.html", "status": "OK"},
+    ]
+
+    def fake_run(cmd: list[str], **_: Any) -> MagicMock:
+        if cmd[0] == "run":
+            Path(cmd[1]).write_text("\n".join(json.dumps(e) for e in events))
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    mocker.patch("wptgen.agents.tools.subprocess.run", side_effect=fake_run)
+    tools["run_wpt_test"](str(test_file))
+    tools["write_file"](str(test_file), "<!DOCTYPE html>")
+    tools["run_wpt_test"](str(test_file))
+    tools["run_wpt_lint"](str(test_file))
+    tools["run_lint_ext"](str(test_file))
+
+    first, second = run_log.runs
+    assert (first["attempt"], first["changes"]) == (1, 0)
+    assert (second["attempt"], second["changes"]) == (2, 1)
+    assert first["status"] == "fail"
+    assert first["browser"] == "content_shell"
+    assert first["browser_version"] == "150"
+    # A retried test has a result for each run.
+    assert [len(r["subtests"]) for r in first["results"]] == [1, 0]
+    assert [(lint["tool"], lint["changes"]) for lint in run_log.lints] == [
+        ("wpt_lint", 1),
+        ("lint_ext", 1),
+    ]
 
 
 def test_agent_tools_run_wpt_test_with_configured_command(

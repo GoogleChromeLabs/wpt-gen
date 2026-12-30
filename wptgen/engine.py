@@ -75,6 +75,8 @@ _LATER_PHASE_FIELDS = (
     "test_plan",
     "generated_tests",
     "feature_mappings",
+    "run_records",
+    "unreported_tests",
 )
 
 
@@ -226,6 +228,11 @@ class WPTGenEngine:
                         for item in tests_data
                         if item.get("feature_mapping")
                     }
+                    context.run_records = {
+                        item["path"]: item["run"]
+                        for item in tests_data
+                        if item.get("run")
+                    }
             except Exception:
                 pass
         else:
@@ -359,6 +366,7 @@ class WPTGenEngine:
                     "content": c,
                     "suggestion": s,
                     "feature_mapping": context.feature_mappings.get(str(p)),
+                    "run": context.run_records.get(str(p)),
                 }
                 for p, c, s in context.generated_tests
             ]
@@ -572,6 +580,9 @@ class WPTGenEngine:
                 self._save_resume_state(context)
                 self._save_phase_artifacts(context, WorkflowPhase.PLANNING)
 
+            # An earlier run's records don't describe the new tests.
+            context.run_records = {}
+            context.unreported_tests = []
             generated_tests = await run_test_generation(
                 context, self.config, self.llm, self.ui, self.jinja_env
             )
